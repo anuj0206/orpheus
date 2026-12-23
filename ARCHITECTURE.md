@@ -1,0 +1,84 @@
+# Aria engine design
+
+Decision record after [Experiments 1–6](README.md). This describes the proposed implementation. The repository currently contains research code and fixtures.
+
+## First release
+
+Ship a Windows x64 command-line program that turns a WAV file into a piano MIDI file on one NVIDIA GPU. Start with piano-medium-double-1.0, batch one, and the RTX 4050 Laptop GPU. A musician should eventually be able to use a desktop app without installing Python, WSL or a development toolkit.
+
+| Decision | Rationale | Revisit when |
+| --- | --- | --- |
+| Native Windows first, WSL for research | File playback and future audio capture run in the user's desktop environment. The six experiments already have a working WSL reference. | A Linux deployment or a second build runner justifies release testing there. |
+| C++20 static library with CUDA, CMake, Ninja and CTest | Both the CLI and future desktop app can call the same code. Keep CUDA and Windows headers private. | A plugin, language binding or separate process needs a stable binary interface. |
+| Explicit Aria operations and tensor shapes | One known checkpoint, one graph and a predictable memory budget. | A second model needs a different graph. |
+| INT8 weight-only for 18 decoder projections, BF16 comparison mode | [Experiment 6](benchmarks/experiment6.md) saw 5.43 s versus 5.92 s on 45 seconds of music, both at 99.32% pooled onset F1. | Short-context quality or native profiling changes the tradeoff. |
+| Synchronous single-window inference, asynchronous capture outside it | Tests can reproduce each call. The audio callback never waits for CUDA. | Traces show useful work that overlaps on additional streams. |
+
+This is a product choice. A Linux-first server would prioritize deployment and batch throughput. A desktop piano tool needs device selection, reliable timestamps, suspend/resume and straightforward installation. [Windows CUDA](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html) and [CUDA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) provide separate paths for those workflows. The Windows target still requires a supported NVIDIA GPU. CPU-only and other GPU backends remain outside v1.
+
+## Boundaries and ownership
+
+```text
+WAV reader now                         replay clock / WASAPI later
+      |                                            |
+      +------------ mono float PCM at 16 kHz ------+
+                             |
+                   Transcription session
+          sample clock, window selection, prompt,
+            active keys, pedal, event revisions
+                             |
+           Window request -> Engine -> Window result
+                              |
+           immutable Model + exclusive Workspace
+             frontend -> encoder -> decoder
+                             |
+                token selection and stopping
+
+Session output -> committed events -> MIDI writer
+               -> provisional events -> piano roll later
+```
+
+| Owner | State | Reset boundary |
+| --- | --- | --- |
+| Model | Checkpoint schema, packed weights, scales, device identity | Model unload |
+| Workspace | Nonblocking stream, library handles, FFT plans, scratch, encoded audio, KV storage, token buffers and status | Reuse allocations across requests. Invalidate logical contents on new audio. |
+| Session | Audio history, absolute sample positions, previous musical events, prompt, revisions, committed frontier | New recording, seek or explicit discontinuity |
+| Adapter | WAV conversion, microphone buffers, replay clock or MIDI serialization | Device or file lifetime |
+
+One workspace handles one call at a time. A session must not store device pointers. The engine retains the model until outstanding device work completes. A future second stream gets its own workspace. Keep scheduling out of model code.
+
+### Request and result contract
+
+- The synchronous call borrows 480,000 mono float samples, a signed 64-bit sample origin, a valid sample range excluding padding, a prompt ending at the generation cursor, and a half-open output interval. Prompt IDs include BOS and may include previous events. Validate all sizes, IDs and interval bounds before submission.
+- The result owns generated token IDs, the last complete event boundary, a stop reason and optional timings. Distinguish EOS, timestamp boundary, context exhaustion, budget exhaustion, cancellation and invalid numbers. Propagate CUDA failures separately. Never present overflow as a successful empty window.
+- Translate each local 10 ms timestamp to an absolute sample using the window origin plus 160 samples per tick. Keep event time separate from host publication time. A sustained note may begin in one window and end in another. Repeated pitches need distinct identities.
+- Offline mode follows upstream first-window and shifted-prompt rules. Commit each interval once and flush the final padded window. Preserve key releases and pedal changes through quiet tails. Expose a warning for any truncated interval. Never drop an entire silent chunk while musical state is active.
+
+## Compute decisions
+
+**Load once.** Validate all 168 FP32 checkpoint entries, normalize the optional `_orig_mod.` prefix with collision checks, and map by name. Combine self-attention Q, K and V in that order. Pack rows in groups of 128 with one FP32 scale per group, symmetric range −127 to 127 and round-to-nearest-even. Match Experiment 6's scale floor. The original safetensors file remains the distribution input. Defer a separate packed file format until startup time is measured.
+
+**Use precision per operation.** INT8 covers combined self QKV and the two MLP matrices in each of six decoder blocks. Retain FP32 accumulation and BF16 outputs for the packed projection path. Begin with the tested warp kernel for a single token. For prompt prefill, unpack one matrix at a time into reusable scratch and call cuBLAS. Compare prefill latency with a persistent BF16 copy before spending extra memory. Keep other operations at their validated reference precision. INT4 remains experimental.
+
+**Bound memory.** At batch one the selected INT8 weights and scales occupy 38.29 MiB. BF16 self KV at 4,096 positions occupies 72 MiB. Cross KV at 1,500 positions occupies 26.37 MiB. These are partial costs. Track all other weights, buffers, temporary storage, library workspaces and peak device memory. Allocate outside the token loop. Start with contiguous device buffers and typed shape-checked views.
+
+**Separate capacity from work.** Reserve the full 4,096-token decoder capacity. Use causal attention over the valid prefix, with explicit masking when rounding up to a bucket. Cache per-layer cross KV for the current encoder output. A new audio window invalidates cross KV and all dependent decoder state. Re-prefill musical prompts. Bidirectional attention and window normalization make naive reuse unsafe.
+
+**Make stopping testable.** First implement one eager decode step and a CPU policy oracle. Match upstream pedal bias, ID adjustment, EOS and removal of a boundary timestamp plus its event opener. Protect prompt tokens. Then move policy and counters on device. Compare polling every 1, 4 and 8 steps. A stop flag must prevent further writes, including KV writes beyond capacity. Check full sequences before graph capture. Experiment 4's deferred fixed span cannot substitute for a stopping implementation.
+
+**Keep the frontend independent.** Use cuFFT for the 2048- and 800-point transforms with 160-sample hops. Match centered padding, final-frame exclusion, mel filters and shared log normalization. Validate 512 × 3000 features and 1500 × 768 encoder output before tuning. Prefer library GEMMs until profiles identify a reason to specialize.
+
+## Build order and acceptance tests
+
+1. **Windows toolchain and model loading.** Prove an x64 build can launch a CUDA kernel and link cuBLAS and cuFFT. The sibling engine's local CUDA tree contains nvcc and cudart but lacks those import libraries. Select a compatible full toolkit and MSVC pair. Adapt its safetensors reader and stream, buffer and event wrappers with local tests. No sibling paths or unsupported compiler flags in the build. Check malformed headers, shapes, packing bytes, scales and device round trips.
+2. **Decoder from saved embeddings.** Use Experiment 1's short-0 and long-1 fixtures with one- and 439-token prompts. The stored encoder output is FP32 and first logits are BF16. Generate matching INT8 and BF16 reference traces before comparing native results. Verify one block, six blocks, prefill, forced next logits, cache reset and free generation. Report the first divergent token, logit error and top-two margin. Test silence, boundary removal, NaNs and the final cache slot.
+3. **Audio to embeddings.** Compare silence, edge impulses and real music at the PCM, mel, convolution and encoder boundaries. Verify the complete WAV-to-events path with the same decoder tests.
+4. **File to MIDI.** Test overlapping windows, held keys, repeated pitches, pedal, empty input and EOF. Read exported MIDI back in the Python test harness. Re-run the twelve labeled excerpts. Compare warm, cold, device and end-to-end times against a platform-matched baseline. Treat the 5.43 s WSL result as a reference. The 10× goal means 4.5 s on 45 s of audio.
+5. **Paced replay before microphone integration.** Test 50 ms update requests with 100 and 150 ms lookahead. Measure p50/p95 first display and finalization delay, dropped samples, duplicates, revisions and deadline recall. Coalesce obsolete jobs while retaining uncommitted audio. A 50 ms update period at 1.355 ms per forced step allows at most 36 steps before encoder, prefill and policy costs. Re-decoding ten seconds of music every update is unlikely to fit. Evaluate delayed mode if the worker falls behind.
+
+## Decisions deferred until measurement
+
+- Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
+- Whether to capture CUDA graphs and which valid-prefix buckets to use. First profile eager native dispatch and memory.
+- Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
+- Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.

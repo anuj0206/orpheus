@@ -1,5 +1,7 @@
 # Aria-AMT inference engine proposal
 
+This is the initial research plan. The [current architecture](ARCHITECTURE.md) incorporates the six experiments and supersedes the proposed implementation order below.
+
 Build a standalone C++20/CUDA piano transcriber for one RTX 4050 Laptop GPU. First reproduce file transcription. In parallel, use recorded audio to determine how soon a player can see reliable notes. Keep delayed MIDI export useful even if live preview needs a second model.
 
 ## What we know
