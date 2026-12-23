@@ -76,11 +76,20 @@ Preallocate one scratch arena per workspace for temporary tensors and library wo
 
 **Separate capacity from work.** Reserve the full 4,096-token decoder capacity. Use causal attention over the valid prefix, with explicit masking when rounding up to a bucket. Cache per-layer cross KV for the current encoder output. A new audio window invalidates cross KV and all dependent decoder state. Re-prefill musical prompts. Bidirectional attention and window normalization make naive reuse unsafe.
 
-### Execution and frontend
+### Decision 3 · Explicit execution with optional CUDA Graph replay
+
+Write one explicit C++ implementation and keep eager execution available for validation and profiling. Start with one compute stream. Capture the single-token decoder step first, after validating eager generation. Keep the frontend, encoder and prefill eager initially. Both replay strategies read the current token, position, valid length and stop state from stable device storage.
+
+- **C1, single graph.** Capture one launch configuration that supports all 4,096 positions. Let attention kernels bound work using the actual valid length.
+- **C2, preferred candidate.** Capture graphs with attention capacities of 128, 256, 512, 1,024, 2,048 and 4,096 positions. Share the full KV allocation. Choose the smallest bucket covering the valid length including the new key, and mask unused positions. Track scheduled positions on the host so a group of queued steps can switch graphs at a boundary without an extra status read. Device stop checks still apply to every step.
+
+**Native decoder benchmark.** Compare eager, C1 and C2 with identical INT8 weights, token policy, cache layout and polling interval. First verify token IDs, stop reasons and cache bounds against eager, including a stop just before a bucket change. Test lengths immediately below, at and above each interior boundary and the final valid slot. Time warmed fixed-work replay and full generation separately on the Experiment 1 fixtures. Report median and p95 step latency, complete window time, capture and instantiation cost, and peak device memory. Include graph switches in timed runs. Prefer C1 if C2 provides no repeatable end-to-end benefit.
 
 **Make stopping testable.** First implement one eager decode step and a CPU policy oracle. Match upstream pedal bias, ID adjustment, EOS and removal of a boundary timestamp plus its event opener. Protect prompt tokens. Then move policy and counters on device. Compare polling every 1, 4 and 8 steps. A stop flag must prevent further writes, including KV writes beyond capacity. Check full sequences before graph capture. Experiment 4's deferred fixed span cannot substitute for a stopping implementation.
 
-**Keep the frontend independent.** Use cuFFT for the 2048- and 800-point transforms with 160-sample hops. Match centered padding, final-frame exclusion, mel filters and shared log normalization. Validate 512 × 3000 features and 1500 × 768 encoder output before tuning. Prefer library GEMMs until profiles identify a reason to specialize.
+### Audio frontend
+
+Use cuFFT for the 2048- and 800-point transforms with 160-sample hops. Match centered padding, final-frame exclusion, mel filters and shared log normalization. Validate 512 × 3000 features and 1500 × 768 encoder output before tuning. Prefer library GEMMs until profiles identify a reason to specialize.
 
 ## Build order and acceptance tests
 
@@ -93,6 +102,6 @@ Preallocate one scratch arena per workspace for temporary tensors and library wo
 ## Decisions deferred until measurement
 
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
-- Whether to capture CUDA graphs and which valid-prefix buckets to use. First profile eager native dispatch and memory.
+- Which execution mode to enable by default and which bucket sizes to retain after the native decoder benchmark.
 - Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
 - Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.
