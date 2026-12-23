@@ -89,11 +89,15 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 **M3 review Q3 · Decoder control.** Use GPU-owned token, position, valid length, counts and stop/error state with CPU scheduling and periodic polling as the baseline. Keep the eager CPU policy oracle. In M5, compare repeated single-step replay with a bounded CUDA Graph WHILE loop using the same device state and stop policy. Return control on termination, bucket boundary or step budget. Also test running to termination within a single full-capacity graph if supported. Measure host launches, synchronization, total time, time to publish updates and cancellation delay before selecting a default.
 
+**M4 review Q4 · Initial polling policy.** Check GPU status after every choice for diagnosis and every four choices for bulk generation. The GPU still checks stopping on every choice. Keep eight as a benchmark option. Revisit the intervals when graph replay is measured.
+
 **M3 review Q4 · Attention specialization.** Use the existing attention kernel for prefill and single-token decode throughout M4. In M5, develop separate CUDA implementations for the two workloads. Retain the M3 kernel as a correctness reference. Profile integrated prefill and decode separately, starting with tiled cross-attention prefill if it remains the largest cost.
 
 **M3 review Q5 · Layered decoder validation.** Aim for exact token parity in M4 against a reference using the same precision and prompt. Require exact indexing, packed weights, scales and policy decisions on identical logits. Use documented, operation-specific tolerances for activations and forced-token logits. For every free-generation mismatch, record the first divergence, the competing tokens, their score margins, the numerical error and the resulting event differences. Investigate before accepting a near tie.
 
 Treat a confirmed musical parity regression as a release blocker even when numerical checks pass. Compare matched recordings individually and in aggregate against the reference and aligned MIDI. Check missing, extra and repeated attacks, key releases, sustained endings, velocity, pedal transitions and stuck notes. Review individual failures even if aggregate F1 holds steady. Define acceptance thresholds on the validation set before using them to approve optimizations.
+
+**M4 review Q1 · Parity target.** Aim for exact musical agreement with the matching reference and bounded numerical error. Keep strict token comparison for diagnosis. Report how often recordings differ, which events differ, and whether the differences hurt accuracy against aligned MIDI. Estimate the frequency of musical differences on independent performances before calling them rare. The twelve existing validation excerpts cannot establish a low failure probability. The acceptable rate remains open. The [M4 regressions](benchmarks/native/m4.md) still need resolution.
 
 ### Decision 4 · Kernel organization and hardware-aware dispatch
 
