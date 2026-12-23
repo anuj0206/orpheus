@@ -103,6 +103,22 @@ Resolve the kernel plan before sizing scratch storage and capturing graphs. Chec
 
 **Measure startup.** Report one-time conversion separately from cold and warm time to ready, including file reads, validation and GPU upload. Consider automatic conversion and cache management later if startup measurements or user experience justify supporting the original checkpoint directly.
 
+### Decision 6 · Layered C++20 API
+
+Expose `Engine` and `Session` through the C++ library. Keep model storage, workspace, CUDA and platform types private. The CLI is a library client. Defer language bindings until an integration needs them.
+
+| Layer | Contract |
+| --- | --- |
+| File | Transcribe a recording into finalized events and completed notes. Export MIDI from committed events. |
+| Session | Own one recording's timeline, prompt and musical history. For live use, accept buffered audio, publish revisions and flush the tail on finish. |
+| Window | Run one synchronous inference request and return owned tokens, stopping information and optional timings. Keep this interface experimental for tests and benchmarks. |
+
+Implement window and offline transcription first. For live use, schedule synchronous calls on a worker. The audio callback only timestamps and buffers samples. The worker publishes ordered updates for the UI without holding up capture.
+
+**Revisions.** Assign stable event IDs to note onsets, key releases and pedal changes. Link each onset and release with a note ID so repeated strikes stay distinct. Insert, update or remove provisional events. Commit each surviving event once, after which it is immutable. A committed onset can have a pending release. Recompute affected sustain previews after pedal edits while preserving key release times.
+
+**Performance export.** Write [Standard MIDI Files](https://midi.org/standard-midi-files-specification) with Note On, Note Off at key release and [CC64 sustain](https://midi.org/midi-1-0-control-change-messages) (127 down, 0 up). Preserve ordering for events at the same timestamp. Test a repeated pitch under sustain with a revised pedal-up time. Verify that both releases survive MIDI round-trip and only the final pedal change is exported. For future sheet music, consider [MusicXML pedal markings](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/pedal/) alongside rhythm and voice assignment.
+
 ### Audio frontend
 
 Use cuFFT for the 2048- and 800-point transforms with 160-sample hops. Match centered padding, final-frame exclusion, mel filters and shared log normalization. Validate 512 × 3000 features and 1500 × 768 encoder output before tuning. Prefer library GEMMs until profiles identify a reason to specialize.
