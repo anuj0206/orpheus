@@ -1,6 +1,6 @@
-# Aria engine design
+# Orpheus engine design
 
-Decision record after [Experiments 1–6](README.md). This describes the proposed implementation. The repository currently contains research code and fixtures.
+Orpheus is the native inference engine. Aria-AMT is the upstream transcription model. This document records design decisions after [Experiments 1–6](README.md). The repository currently contains research code and fixtures.
 
 ## First release
 
@@ -124,6 +124,8 @@ Implement window and offline transcription first. For live use, schedule synchro
 Use cuFFT for the 2048- and 800-point transforms with 160-sample hops. Match centered padding, final-frame exclusion, mel filters and shared log normalization. Validate 512 × 3000 features and 1500 × 768 encoder output before tuning. Prefer library GEMMs until profiles identify a reason to specialize.
 
 ## Build order and acceptance tests
+
+Start with a working CMake build, CTest, a native benchmark convention and only the directories needed for the first working target. Add each component alongside its tests and benchmarks as the implementation progresses. Keep the existing research scripts and fixtures usable throughout.
 
 1. **Windows toolchain, conversion and model loading.** Prove an x64 build can launch a CUDA kernel and link cuBLAS and cuFFT. The sibling engine's local CUDA tree contains nvcc and cudart but lacks those import libraries. Select a compatible full toolkit and MSVC pair. Adapt its safetensors reader and stream, buffer and event wrappers with local tests. No sibling paths or unsupported compiler flags in the build. Compare converted bytes and scales against Experiment 6. Test malformed files, incompatible schemas, loading without the source checkpoint and device round trips.
 2. **Decoder from saved embeddings.** Use Experiment 1's short-0 and long-1 fixtures with one- and 439-token prompts. The stored encoder output is FP32 and first logits are BF16. Generate matching INT8 and BF16 reference traces before comparing native results. Verify one block, six blocks, prefill, forced next logits, cache reset and free generation. Report the first divergent token, logit error and top-two margin. Test silence, boundary removal, NaNs and the final cache slot.

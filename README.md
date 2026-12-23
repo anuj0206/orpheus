@@ -1,6 +1,8 @@
-# Music inference
+# Orpheus
 
-Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT on an RTX 4050 Laptop GPU. See the [current engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
+Orpheus is a piano transcription project built around Aria-AMT. The first goal is a native C++20/CUDA engine that converts WAV recordings to MIDI. The longer-term goal is to show notes as a pianist plays and refine the transcription as more audio arrives.
+
+The repository currently contains setup tools and six feasibility experiments on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
 
 [Experiment 1 results and reproduction](benchmarks/experiment1.md) cover upstream eager and compiled inference, saved reference tensors and the repeated pedal-token failure.
 
