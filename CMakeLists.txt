@@ -39,6 +39,7 @@ add_library(orpheus STATIC
     src/model/model.cpp
     src/ops/linear.cpp
     src/inference/policy.cpp
+    src/inference/decoder.cpp
     src/cuda/kernels/select.cu
     src/cuda/kernels/attention.cu
     src/cuda/kernels/pointwise.cu
@@ -53,6 +54,8 @@ function(orpheus_program target source)
 endfunction()
 
 if(BUILD_TESTING OR ORPHEUS_BUILD_BENCHMARKS)
+    orpheus_program(orpheus-decoder benchmarks/native/decoder.cpp)
+    target_link_libraries(orpheus-decoder PRIVATE nlohmann_json::nlohmann_json)
     add_library(orpheus-op-checks STATIC benchmarks/native/ops.cpp)
     target_include_directories(orpheus-op-checks PRIVATE src)
     target_link_libraries(orpheus-op-checks PRIVATE orpheus CUDA::cudart)
@@ -82,12 +85,19 @@ if(BUILD_TESTING)
     target_link_libraries(test_ops PRIVATE orpheus-op-checks)
     target_link_libraries(test_smoke PRIVATE CUDA::cublas CUDA::cufft)
 
+    set(ORPHEUS_DECODER_FIXTURES "" CACHE PATH "Trace directory from tests/reference/decoder.py")
     orpheus_program(test_model tests/model.cpp)
     foreach(mode IN ITEMS int8 bf16)
         string(TOUPPER "${mode}" upper)
         set(path_var "ORPHEUS_${upper}_MODEL")
         set(${path_var} "" CACHE FILEPATH "Prepared ${mode} model for GPU round-trip test")
         if(${path_var})
+            if(ORPHEUS_DECODER_FIXTURES)
+                add_test(NAME decoder_${mode} COMMAND orpheus-decoder --verify
+                         "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
+                set_tests_properties(decoder_${mode} PROPERTIES LABELS "gpu;reference"
+                                     RESOURCE_LOCK gpu TIMEOUT 300)
+            endif()
             add_test(NAME model_${mode} COMMAND test_model "${${path_var}}" ${mode})
             set_tests_properties(model_${mode} PROPERTIES LABELS "gpu;model" RESOURCE_LOCK gpu TIMEOUT 120)
         endif()

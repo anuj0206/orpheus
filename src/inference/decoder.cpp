@@ -1,0 +1,268 @@
+#include "inference/decoder.hpp"
+#include "core/scratch_arena.hpp"
+#include <variant>
+
+namespace orpheus::inference {
+namespace {
+using namespace ops;
+constexpr std::size_t hidden = 768, audio = 1500, layers = 6;
+constexpr std::size_t plane = capacity * hidden;
+using Weight = Matrix<const BF>;
+using Projection = std::variant<Weight, Int8Projection>;
+
+struct Norm {
+    Vector weight, bias;
+};
+
+struct Block {
+    Norm self, cross, mlp;
+    Projection qkv, up, down;
+    Weight out, query, key, value, cross_out;
+    Cache<BF> self_k, self_v, cross_k, cross_v;
+};
+
+Norm norm(const Model& model, const std::string& stem) {
+    return {model.tensor<float, hidden>(stem + ".weight"), model.tensor<float, hidden>(stem + ".bias")};
+}
+
+Block bind_block(const Model& model, int layer, std::span<BF> cache) {
+    const std::string base = "decoder.blocks." + std::to_string(layer) + ".";
+    auto weight = [&](const char* part) {
+        return model.tensor<BF, std::dynamic_extent, std::dynamic_extent>(base + part + ".weight");
+    };
+    auto projection = [&](const char* part) -> Projection {
+        if (model.precision() == Precision::int8) return model.projection(base + part + ".weight");
+        return weight(part);
+    };
+    auto kv = [&](std::size_t count) {
+        Cache<BF> view(cache, {12, count, 64});
+        cache = cache.subspan(view.size());
+        return view;
+    };
+    return {norm(model, base + "attn_ln"), norm(model, base + "cross_attn_ln"),
+            norm(model, base + "mlp_ln"), projection("attn.combined_qkv"), projection("mlp.0"),
+            projection("mlp.2"), weight("attn.out"), weight("cross_attn.query"),
+            weight("cross_attn.key"), weight("cross_attn.value"), weight("cross_attn.out"),
+            kv(capacity), kv(capacity), kv(audio), kv(audio)};
+}
+
+int complete_events(std::span<const int> tokens) {
+    std::size_t i = 0;
+    while (i + 1 < tokens.size()) {
+        const int opener = tokens[i], time = tokens[i + 1];
+        if (opener < 133 || opener > 390 || time < 418 || time >= vocabulary) break;
+        if (opener <= 260) {
+            if (i + 2 == tokens.size() || tokens[i + 2] < 392 || tokens[i + 2] >= 418) break;
+            ++i;
+        }
+        i += 2;
+    }
+    return int(i);
+}
+
+void validate(const Request& r, std::span<const int> forced) {
+    if (r.encoder.size() != audio * hidden || r.prompt.empty() || r.prompt.size() >= sequence_limit ||
+        (r.poll != 1 && r.poll != 4 && r.poll != 8))
+        throw std::invalid_argument("invalid encoder, prompt length or polling interval");
+    auto p = r.prompt;
+    while (!p.empty() && ((p.front() >= 5 && p.front() <= 132) || p.front() == 391))
+        p = p.subspan(1);
+    if (p.empty() || p.front() != 0 || complete_events(p.subspan(1)) != int(p.size() - 1))
+        throw std::invalid_argument("expected held tokens, BOS and complete history");
+    if (!forced.empty() && (int(forced.size()) != r.budget ||
+        std::any_of(forced.begin(), forced.end(), [](int id) { return id < 0 || id >= vocabulary; })))
+        throw std::invalid_argument("expected one valid forced ID per step");
+}
+} // namespace
+
+struct Decoder::Impl {
+    static constexpr std::size_t cache_elements = 2 * (capacity + audio) * hidden;
+    static constexpr std::size_t scratch_bytes = Linear::workspace_bytes +
+        2 * plane * sizeof(float) + (6 * plane + 4 * hidden * hidden + vocabulary) * sizeof(BF);
+    std::shared_ptr<const Model> model;
+    Stream stream;
+    Event begin, prefilled, end;
+    DeviceBuffer<State> state{1};
+    DeviceBuffer<int> ids{capacity}, forced_ids{capacity};
+    DeviceBuffer<BF> cache{layers * cache_elements};
+    ScratchArena arena{scratch_bytes};
+    Linear linear{stream, arena.reserve<std::byte>(Linear::workspace_bytes, 256)};
+    std::span<float> residuals = arena.reserve<float>(plane, 256);
+    std::span<float> normalized = arena.reserve<float>(plane, 256);
+    std::span<BF> wide = arena.reserve<BF>(4 * plane, 256);
+    std::span<BF> a = arena.reserve<BF>(plane, 256);
+    std::span<BF> b = arena.reserve<BF>(plane, 256);
+    std::span<BF> unpacked = arena.reserve<BF>(4 * hidden * hidden, 256);
+    Matrix<BF> logits{arena.reserve<BF>(vocabulary, 256), {1, vocabulary}};
+    TensorView<const float, vocabulary, hidden> table =
+        model->tensor<float, vocabulary, hidden>("decoder.token_embedding.weight");
+    TensorView<const float, capacity, hidden> positions =
+        model->tensor<float, capacity, hidden>("decoder.positional_embedding");
+    Norm final_norm = norm(*model, "decoder.ln");
+    Weight head = model->tensor<BF, vocabulary, hidden>("decoder.output.weight");
+    std::vector<Block> blocks;
+
+    explicit Impl(std::shared_ptr<const Model> owner) : model(std::move(owner)) {
+        for (int i = 0; i < layers; ++i)
+            blocks.push_back(bind_block(*model, i, cache.span().subspan(i * cache_elements, cache_elements)));
+    }
+
+    // Stream order makes the same unpack buffer reusable across all 18 projections.
+    template<class T>
+    void project(const Projection& projection, Matrix<T> input, Matrix<BF> out) {
+        const auto* packed = std::get_if<Int8Projection>(&projection);
+        if (packed && input.extent(0) == 1) {
+            gemv(*packed, input, out, stream);
+            return;
+        }
+        auto dense = [&]() -> Weight {
+            if (!packed) return std::get<Weight>(projection);
+            Matrix<BF> w(unpacked, {out.extent(1), input.extent(1)});
+            unpack(*packed, w, stream);
+            return w;
+        };
+        if constexpr (std::is_same_v<T, float>) {
+            Matrix<BF> cast(a, {input.extent(0), hidden});
+            to_bf16(input, cast, stream);
+            linear.project(dense(), cast, out);
+        } else {
+            linear.project(dense(), input, out);
+        }
+    }
+
+    void prepare_audio(std::span<const float> encoder) {
+        check(cudaMemcpyAsync(residuals.data(), encoder.data(), encoder.size_bytes(),
+                              cudaMemcpyHostToDevice, stream.get()));
+        Matrix<BF> input(wide, {audio, hidden}), k(a, {audio, hidden}), v(b, {audio, hidden});
+        to_bf16(Matrix<const float>(residuals, {audio, hidden}), input, stream);
+        for (const auto& layer : blocks) {
+            linear.project(layer.key, input, k);
+            linear.project(layer.value, input, v);
+            write_kv(k, v, layer.cross_k, layer.cross_v, stream);
+        }
+    }
+
+    void block(const Block& layer, Matrix<float> x, const int* position) {
+        const auto n = x.extent(0);
+        Matrix<float> z(normalized, {n, hidden});
+        Matrix<BF> temp(a, {n, hidden}), attended(b, {n, hidden});
+        Matrix<BF> qkv(wide, {n, 3 * hidden});
+        layer_norm(x, layer.self.weight, layer.self.bias, z, stream);
+        project(layer.qkv, z, qkv);
+        const auto length = position ? capacity : n;
+        auto k = layer.self_k.slice<1>(0, length), v = layer.self_v.slice<1>(0, length);
+        write_kv(qkv.slice<1>(hidden, hidden), qkv.slice<1>(2 * hidden, hidden),
+                 k, v, stream, position);
+        attention(Attention::causal, qkv.slice<1>(0, hidden), k, v, attended, stream, position);
+        linear.project(layer.out, attended, temp);
+        residual(x, temp, x, stream);
+
+        layer_norm(x, layer.cross.weight, layer.cross.bias, z, stream);
+        Matrix<BF> query(wide, {n, hidden});
+        to_bf16(z, temp, stream);
+        linear.project(layer.query, temp, query);
+        attention(Attention::cross, query, layer.cross_k, layer.cross_v, attended, stream);
+        linear.project(layer.cross_out, attended, temp);
+        residual(x, temp, x, stream);
+
+        layer_norm(x, layer.mlp.weight, layer.mlp.bias, z, stream);
+        Matrix<BF> mlp(wide, {n, 4 * hidden});
+        project(layer.up, z, mlp);
+        gelu(mlp, mlp, stream);
+        project(layer.down, mlp, temp);
+        residual(x, temp, x, stream);
+    }
+
+    void step(std::size_t prompt, int scheduled, Trace* trace, const int* forced) {
+        const int* position = scheduled ? &state.data()->position : nullptr;
+        const auto n = scheduled ? 1 : prompt;
+        Matrix<float> x(residuals, {n, hidden});
+        TensorView<const int, std::dynamic_extent> tokens(ids.span(), {scheduled ? capacity : prompt});
+        embed(tokens, 0, table, positions, x, stream, position);
+        for (std::size_t i = 0; i < layers; ++i) {
+            block(blocks[i], x, position);
+            if (trace && !scheduled)
+                check(cudaMemcpyAsync(trace->blocks.data() + i * x.size(), x.data(),
+                                      x.size() * sizeof(float), cudaMemcpyDeviceToHost, stream.get()));
+        }
+        Matrix<float> last(normalized, {1, hidden});
+        Matrix<BF> cast(a, {1, hidden});
+        layer_norm(x.slice<0>(n - 1, 1), final_norm.weight, final_norm.bias, last, stream);
+        to_bf16(last, cast, stream);
+        linear.project(head, cast, logits);
+        if (trace)
+            check(cudaMemcpyAsync(trace->logits.data() + scheduled * vocabulary, logits.data(),
+                                  vocabulary * sizeof(BF), cudaMemcpyDeviceToHost, stream.get()));
+        select(logits, state.data(), ids.data(), stream, forced);
+    }
+
+    Result run(const Request& r, Trace* trace, std::span<const int> forced) {
+        validate(r, forced);
+        const int prompt = int(r.prompt.size());
+        State host = start(prompt, r.budget);
+        const int limit = std::min(r.budget, sequence_limit - prompt);
+        Result result{};
+        if (trace) *trace = {};
+        if (r.cancel.stop_requested()) {
+            result.stop = Stop::cancelled;
+            return result;
+        }
+        if (trace) {
+            trace->blocks.resize(layers * prompt * hidden);
+            trace->logits.resize(limit * vocabulary);
+        }
+        try {
+            state.upload({&host, 1}, stream);
+            ids.upload(r.prompt, stream);
+            if (!forced.empty()) forced_ids.upload(forced, stream);
+            begin.record(stream);
+            prepare_audio(r.encoder);
+            while (host.stop == Stop::running) {
+                const int until = std::min(limit, result.scheduled + r.poll);
+                for (; result.scheduled < until; ++result.scheduled) {
+                    step(prompt, result.scheduled, trace, forced.empty() ? nullptr : forced_ids.data());
+                    if (!result.scheduled) prefilled.record(stream);
+                }
+                end.record(stream);
+                state.download({&host, 1}, stream);
+                stream.synchronize();
+                ++result.polls;
+                if (host.stop == Stop::running && r.cancel.stop_requested()) host.stop = Stop::cancelled;
+                if (host.stop == Stop::running && result.scheduled == limit)
+                    throw std::logic_error("decoder overran step budget");
+            }
+            result.tokens.resize(host.length - prompt);
+            ids.download(result.tokens, stream, prompt);
+            stream.synchronize();
+        } catch (...) {
+            cudaStreamSynchronize(stream.get()); // drain borrowed inputs and trace destinations
+            throw;
+        }
+        result.complete = complete_events(result.tokens);
+        result.stop = host.stop;
+        result.steps = host.steps;
+        result.last = host.last;
+        result.prefill_ms = prefilled.milliseconds_since(begin);
+        result.decode_ms = end.milliseconds_since(prefilled);
+        if (trace) trace->logits.resize(host.steps * vocabulary);
+        return result;
+    }
+};
+
+Decoder::Decoder(std::shared_ptr<const Model> model) {
+    if (!model || model->device() != device_profile().ordinal)
+        throw std::invalid_argument("expected a model on the current GPU");
+    impl_ = std::make_unique<Impl>(std::move(model));
+}
+
+Decoder::~Decoder() = default;
+
+Result Decoder::generate(const Request& r, Trace* trace, std::span<const int> forced) {
+    return impl_->run(r, trace, forced);
+}
+
+std::size_t Decoder::workspace_bytes() const {
+    return impl_->arena.capacity_bytes() + impl_->cache.size() * sizeof(BF) +
+           2 * capacity * sizeof(int) + sizeof(State);
+}
+} // namespace orpheus::inference
