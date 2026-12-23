@@ -56,7 +56,9 @@ One workspace handles one call at a time. A session must not store device pointe
 
 ## Compute decisions
 
-**Use precision per operation.** INT8 covers combined self QKV and the two MLP matrices in each of six decoder blocks. Retain FP32 accumulation and BF16 outputs for the packed projection path. Begin with the tested warp kernel for a single token. For prompt prefill, unpack one matrix at a time into reusable scratch and call cuBLAS. Compare prefill latency with a persistent BF16 copy before spending extra memory. Keep other operations at their validated reference precision. INT4 remains experimental.
+**Use precision per operation.** INT8 covers combined self QKV and the two MLP matrices in each of six decoder blocks. Retain FP32 accumulation and BF16 outputs for the packed projection path. Begin with the tested warp kernel for a single token. Keep other operations at their validated reference precision. INT4 remains experimental.
+
+**M3 review Q2 · INT8 prefill.** Unpack one matrix at a time into a reusable 4.50 MiB BF16 scratch region and call cuBLAS. Keep its 4 MiB library workspace separate. This avoids retaining 74.25 MiB of duplicate weights. If profiling identifies prefill projections as a bottleneck, benchmark a custom weight-only INT8 GEMM that dequantizes tiles during multiplication.
 
 ### Decision 1 · Tensor views
 
