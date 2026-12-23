@@ -91,6 +91,10 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 **M3 review Q4 · Attention specialization.** Use the existing attention kernel for prefill and single-token decode throughout M4. In M5, develop separate CUDA implementations for the two workloads. Retain the M3 kernel as a correctness reference. Profile integrated prefill and decode separately, starting with tiled cross-attention prefill if it remains the largest cost.
 
+**M3 review Q5 · Layered decoder validation.** Aim for exact token parity in M4 against a reference using the same precision and prompt. Require exact indexing, packed weights, scales and policy decisions on identical logits. Use documented, operation-specific tolerances for activations and forced-token logits. For every free-generation mismatch, record the first divergence, the competing tokens, their score margins, the numerical error and the resulting event differences. Investigate before accepting a near tie.
+
+Treat a confirmed musical parity regression as a release blocker even when numerical checks pass. Compare matched recordings individually and in aggregate against the reference and aligned MIDI. Check missing, extra and repeated attacks, key releases, sustained endings, velocity, pedal transitions and stuck notes. Review individual failures even if aggregate F1 holds steady. Define acceptance thresholds on the validation set before using them to approve optimizations.
+
 ### Decision 4 · Kernel organization and hardware-aware dispatch
 
 Keep model code behind thin operation interfaces that support fused operations. Use cuBLAS and cuFFT for standard workloads and selectively specialize CUDA kernels for known dimensions such as the 64-element attention head. Test and benchmark implementations independently through the same operation interfaces.
