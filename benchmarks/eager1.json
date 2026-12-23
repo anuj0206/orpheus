@@ -1,0 +1,312 @@
+{
+  "setup_seconds": 2.7368664400000853,
+  "torch": "2.5.0+cu124",
+  "compiled": false,
+  "platform": "linux",
+  "python": "3.11.18 (main, Nov 24 2026, 16:57:34) [Clang 23.1.3 ]",
+  "cuda": "12.4",
+  "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "bf16": true,
+  "seed": 42,
+  "clips": {
+    "short": {
+      "audio_s": 4.0,
+      "pcm_sha256": "88cb9d23eddcb05c95e7b8cc0990cc4c88e6fd37e89a74661b0c5ca3903d7ede",
+      "warm": [
+        {
+          "seconds": 1.008684386999903,
+          "speed_x": 3.965561529010149,
+          "allocated_mib": 827.03466796875,
+          "reserved_mib": 854.0,
+          "notes": 16,
+          "tokens": 85,
+          "sha256": "aac1f7758b71d0bcafaab6d89bf22301a9ffaf7deaaf6ba652684f437adffe2f",
+          "windows": [
+            {
+              "process_ms": 988.3868110000549,
+              "prompt": 1,
+              "returned": 86
+            }
+          ]
+        },
+        {
+          "seconds": 1.0005886180001653,
+          "speed_x": 3.9976469130686625,
+          "allocated_mib": 827.03466796875,
+          "reserved_mib": 854.0,
+          "notes": 16,
+          "tokens": 85,
+          "sha256": "aac1f7758b71d0bcafaab6d89bf22301a9ffaf7deaaf6ba652684f437adffe2f",
+          "windows": [
+            {
+              "process_ms": 990.3842429998804,
+              "prompt": 1,
+              "returned": 86
+            }
+          ]
+        },
+        {
+          "seconds": 0.9704761540001527,
+          "speed_x": 4.121688084259071,
+          "allocated_mib": 827.03466796875,
+          "reserved_mib": 854.0,
+          "notes": 16,
+          "tokens": 85,
+          "sha256": "aac1f7758b71d0bcafaab6d89bf22301a9ffaf7deaaf6ba652684f437adffe2f",
+          "windows": [
+            {
+              "process_ms": 958.5783180000362,
+              "prompt": 1,
+              "returned": 86
+            }
+          ]
+        }
+      ],
+      "first": {
+        "seconds": 2.4794534749999,
+        "speed_x": 1.6132587444497868,
+        "allocated_mib": 827.33740234375,
+        "reserved_mib": 854.0,
+        "notes": 16,
+        "tokens": 85,
+        "sha256": "aac1f7758b71d0bcafaab6d89bf22301a9ffaf7deaaf6ba652684f437adffe2f",
+        "windows": [
+          {
+            "process_ms": 1662.0458100001088,
+            "prompt": 1,
+            "returned": 86
+          }
+        ]
+      },
+      "same_output": true,
+      "profile": {
+        "seconds": 0.9802282480000031,
+        "speed_x": 4.080682237184402,
+        "allocated_mib": 827.08203125,
+        "reserved_mib": 854.0,
+        "notes": 16,
+        "tokens": 85,
+        "sha256": "aac1f7758b71d0bcafaab6d89bf22301a9ffaf7deaaf6ba652684f437adffe2f",
+        "windows": [
+          {
+            "prompt": 1,
+            "steps": 85,
+            "stop": "eos",
+            "prefill_ms": 7.921664237976074,
+            "decode_and_policy_ms": 937.8331298828125,
+            "mel_ms": 3.132416009902954,
+            "encoder_ms": 12.87168025970459
+          }
+        ]
+      },
+      "median_seconds": 1.0005886180001653,
+      "median_speed_x": 3.9976469130686625
+    },
+    "long": {
+      "audio_s": 45.0,
+      "pcm_sha256": "fe2c305cde8b6b6b7043996b1fba431e032dfabe7bb90b88088c698994064e53",
+      "warm": [
+        {
+          "seconds": 19.66929553,
+          "speed_x": 2.2878297766874827,
+          "allocated_mib": 827.87939453125,
+          "reserved_mib": 856.0,
+          "notes": 371,
+          "tokens": 1888,
+          "sha256": "9fc10073b5c830b7fb661c34c331e5764a99a87c5c0453a28b3c76c681cecfb5",
+          "windows": [
+            {
+              "process_ms": 7131.617792999805,
+              "prompt": 1,
+              "returned": 687
+            },
+            {
+              "process_ms": 4985.897040000054,
+              "prompt": 439,
+              "returned": 936
+            },
+            {
+              "process_ms": 4722.402713000065,
+              "prompt": 498,
+              "returned": 958
+            },
+            {
+              "process_ms": 2740.2928060000704,
+              "prompt": 461,
+              "returned": 705
+            }
+          ]
+        },
+        {
+          "seconds": 20.888417107999885,
+          "speed_x": 2.1543039746542507,
+          "allocated_mib": 827.87939453125,
+          "reserved_mib": 856.0,
+          "notes": 371,
+          "tokens": 1888,
+          "sha256": "9fc10073b5c830b7fb661c34c331e5764a99a87c5c0453a28b3c76c681cecfb5",
+          "windows": [
+            {
+              "process_ms": 7136.773539999922,
+              "prompt": 1,
+              "returned": 687
+            },
+            {
+              "process_ms": 5524.2172799999025,
+              "prompt": 439,
+              "returned": 936
+            },
+            {
+              "process_ms": 5394.722744000319,
+              "prompt": 498,
+              "returned": 958
+            },
+            {
+              "process_ms": 2679.7018180000123,
+              "prompt": 461,
+              "returned": 705
+            }
+          ]
+        },
+        {
+          "seconds": 21.85709299500013,
+          "speed_x": 2.058828226164105,
+          "allocated_mib": 827.87939453125,
+          "reserved_mib": 856.0,
+          "notes": 371,
+          "tokens": 1888,
+          "sha256": "9fc10073b5c830b7fb661c34c331e5764a99a87c5c0453a28b3c76c681cecfb5",
+          "windows": [
+            {
+              "process_ms": 7666.533437999988,
+              "prompt": 1,
+              "returned": 687
+            },
+            {
+              "process_ms": 5784.0563830000065,
+              "prompt": 439,
+              "returned": 936
+            },
+            {
+              "process_ms": 5282.439150999835,
+              "prompt": 498,
+              "returned": 958
+            },
+            {
+              "process_ms": 2951.0599240002193,
+              "prompt": 461,
+              "returned": 705
+            }
+          ]
+        }
+      ],
+      "first": {
+        "seconds": 20.060662132999823,
+        "speed_x": 2.2431961468497557,
+        "allocated_mib": 827.87939453125,
+        "reserved_mib": 856.0,
+        "notes": 371,
+        "tokens": 1888,
+        "sha256": "9fc10073b5c830b7fb661c34c331e5764a99a87c5c0453a28b3c76c681cecfb5",
+        "windows": [
+          {
+            "process_ms": 7691.374405000261,
+            "prompt": 1,
+            "returned": 687
+          },
+          {
+            "process_ms": 5172.2767739997835,
+            "prompt": 439,
+            "returned": 936
+          },
+          {
+            "process_ms": 4590.140774999782,
+            "prompt": 498,
+            "returned": 958
+          },
+          {
+            "process_ms": 2522.013872000116,
+            "prompt": 461,
+            "returned": 705
+          }
+        ]
+      },
+      "same_output": true,
+      "profile": {
+        "seconds": 19.691133940999862,
+        "speed_x": 2.2852924638485814,
+        "allocated_mib": 827.88623046875,
+        "reserved_mib": 856.0,
+        "notes": 371,
+        "tokens": 1888,
+        "sha256": "9fc10073b5c830b7fb661c34c331e5764a99a87c5c0453a28b3c76c681cecfb5",
+        "windows": [
+          {
+            "prompt": 1,
+            "steps": 688,
+            "stop": "boundary",
+            "prefill_ms": 7.725056171417236,
+            "decode_and_policy_ms": 7047.40966796875,
+            "mel_ms": 3.4805760383605957,
+            "encoder_ms": 13.451264381408691
+          },
+          {
+            "prompt": 439,
+            "steps": 499,
+            "stop": "boundary",
+            "prefill_ms": 11.786239624023438,
+            "decode_and_policy_ms": 5211.658203125,
+            "mel_ms": 3.3116159439086914,
+            "encoder_ms": 12.826623916625977
+          },
+          {
+            "prompt": 498,
+            "steps": 462,
+            "stop": "boundary",
+            "prefill_ms": 12.301312446594238,
+            "decode_and_policy_ms": 4744.64794921875,
+            "mel_ms": 3.1692800521850586,
+            "encoder_ms": 12.816384315490723
+          },
+          {
+            "prompt": 461,
+            "steps": 246,
+            "stop": "boundary",
+            "prefill_ms": 12.031999588012695,
+            "decode_and_policy_ms": 2524.746337890625,
+            "mel_ms": 3.300352096557617,
+            "encoder_ms": 12.838912010192871
+          }
+        ]
+      },
+      "median_seconds": 20.888417107999885,
+      "median_speed_x": 2.1543039746542507
+    },
+    "silence": {
+      "audio_s": 6.0,
+      "pcm_sha256": "fec9afb531a8e036eba1d81651896e1b2c1f78b0234dbadc8e7549563f09407b",
+      "warm": [],
+      "profile": {
+        "seconds": 49.05946563999987,
+        "speed_x": 0.12230055753212268,
+        "allocated_mib": 829.03955078125,
+        "reserved_mib": 856.0,
+        "notes": 0,
+        "tokens": 1,
+        "sha256": "b60bb3f9ebc7bd522e7188580851354444105c79a09cf5562883b355015fa8d0",
+        "windows": [
+          {
+            "prompt": 1,
+            "steps": 4094,
+            "stop": "limit",
+            "prefill_ms": 10.675200462341309,
+            "decode_and_policy_ms": 48907.22265625,
+            "mel_ms": 3.1580159664154053,
+            "encoder_ms": 12.811264038085938
+          }
+        ]
+      },
+      "same_output": false
+    }
+  }
+}

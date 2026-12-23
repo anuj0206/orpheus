@@ -1,0 +1,344 @@
+{
+  "short": {
+    "same_output": true,
+    "windows": [
+      {
+        "tensor_files": [
+          "b78573cc95c9bcdc414356dec5c535ee3958d5a9e5874ba6410b08aa389168d5",
+          "b78573cc95c9bcdc414356dec5c535ee3958d5a9e5874ba6410b08aa389168d5"
+        ],
+        "same_tensors": true,
+        "same_prompt": true,
+        "same_selected": true,
+        "same_raw": true,
+        "top_ids": [
+          [
+            [
+              410,
+              3
+            ],
+            [
+              408,
+              3
+            ],
+            [
+              409,
+              3
+            ]
+          ],
+          [
+            [
+              410,
+              3
+            ],
+            [
+              408,
+              3
+            ],
+            [
+              409,
+              3
+            ]
+          ]
+        ]
+      }
+    ],
+    "on": {
+      "count_mismatch": {},
+      "pairs": 16,
+      "timing_ms": {
+        "0": 16
+      },
+      "velocity": {
+        "0": 16
+      }
+    },
+    "off": {
+      "count_mismatch": {},
+      "pairs": 16,
+      "timing_ms": {
+        "0": 16
+      },
+      "velocity": {
+        "0": 16
+      }
+    },
+    "pedal": {
+      "count_mismatch": {},
+      "pairs": 2,
+      "timing_ms": {
+        "0": 2
+      },
+      "velocity": {
+        "0": 2
+      }
+    }
+  },
+  "long": {
+    "same_output": false,
+    "windows": [
+      {
+        "tensor_files": [
+          "a7d0516ca912106e7b583c268e122977f64c52daf9c884893d6dfabfd3c05fed",
+          "a7d0516ca912106e7b583c268e122977f64c52daf9c884893d6dfabfd3c05fed"
+        ],
+        "same_tensors": true,
+        "same_prompt": true,
+        "same_selected": false,
+        "same_raw": false,
+        "top_ids": [
+          [
+            [
+              407,
+              26
+            ],
+            [
+              405,
+              18
+            ],
+            [
+              406,
+              16
+            ]
+          ],
+          [
+            [
+              407,
+              26
+            ],
+            [
+              405,
+              18
+            ],
+            [
+              406,
+              16
+            ]
+          ]
+        ]
+      },
+      {
+        "tensor_files": [
+          "829bc2e85f6ecbe6a09085bca6e86ff114450d46cafc63fa7d666ae1e05ca79e",
+          "8ab45861fd8c7dfc88c9bcaffdaaf88b918484137e829a957ce2ed66764c3c68"
+        ],
+        "same_tensors": false,
+        "same_prompt": false,
+        "same_selected": false,
+        "same_raw": false,
+        "top_ids": [
+          [
+            [
+              409,
+              17
+            ],
+            [
+              408,
+              15
+            ],
+            [
+              406,
+              14
+            ]
+          ],
+          [
+            [
+              409,
+              17
+            ],
+            [
+              408,
+              15
+            ],
+            [
+              406,
+              14
+            ]
+          ]
+        ]
+      },
+      {
+        "tensor_files": [
+          "d952f861a394cb9aa98bf50b1dc4a1c90b56b028048c2dc4f83a99e16983a50f",
+          "bfde2e1607dfe18d58facf595c9c39e807ea620459ab4ac2edea46362fe326c9"
+        ],
+        "same_tensors": false,
+        "same_prompt": false,
+        "same_selected": false,
+        "same_raw": false,
+        "top_ids": [
+          [
+            [
+              406,
+              19
+            ],
+            [
+              407,
+              18
+            ],
+            [
+              405,
+              16
+            ]
+          ],
+          [
+            [
+              406,
+              19
+            ],
+            [
+              407,
+              18
+            ],
+            [
+              405,
+              16
+            ]
+          ]
+        ]
+      },
+      {
+        "tensor_files": [
+          "5aa213a4ae4caa9cdee03430b6bda028093d01947f44adec67e60c81e06f939b",
+          "4859d40df5c2c2a98b7545864340080b191dd2b792c7821e094612a0ea6b6d7d"
+        ],
+        "same_tensors": false,
+        "same_prompt": false,
+        "same_selected": false,
+        "same_raw": false,
+        "top_ids": [
+          [
+            [
+              408,
+              15
+            ],
+            [
+              409,
+              13
+            ],
+            [
+              410,
+              8
+            ]
+          ],
+          [
+            [
+              408,
+              16
+            ],
+            [
+              409,
+              12
+            ],
+            [
+              410,
+              8
+            ]
+          ]
+        ]
+      }
+    ],
+    "on": {
+      "count_mismatch": {},
+      "pairs": 371,
+      "timing_ms": {
+        "0": 370,
+        "10": 1
+      },
+      "velocity": {
+        "0": 370,
+        "5": 1
+      }
+    },
+    "off": {
+      "count_mismatch": {},
+      "pairs": 371,
+      "timing_ms": {
+        "0": 362,
+        "10": 8,
+        "40": 1
+      },
+      "velocity": {
+        "0": 371
+      }
+    },
+    "pedal": {
+      "count_mismatch": {
+        "0": [
+          8,
+          9
+        ]
+      },
+      "pairs": 8,
+      "timing_ms": {
+        "0": 8
+      },
+      "velocity": {
+        "0": 8
+      }
+    }
+  },
+  "silence": {
+    "same_output": true,
+    "windows": [
+      {
+        "tensor_files": [
+          "2da8a65e3a566cda69bc7757f7df0f523254754cd06880025b500888de16e89d",
+          "2da8a65e3a566cda69bc7757f7df0f523254754cd06880025b500888de16e89d"
+        ],
+        "same_tensors": true,
+        "same_prompt": true,
+        "same_selected": false,
+        "same_raw": false,
+        "top_ids": [
+          [
+            [
+              389,
+              2598
+            ],
+            [
+              390,
+              404
+            ],
+            [
+              328,
+              197
+            ]
+          ],
+          [
+            [
+              389,
+              2612
+            ],
+            [
+              390,
+              413
+            ],
+            [
+              328,
+              199
+            ]
+          ]
+        ]
+      }
+    ],
+    "on": {
+      "count_mismatch": {},
+      "pairs": 0,
+      "timing_ms": {},
+      "velocity": {}
+    },
+    "off": {
+      "count_mismatch": {},
+      "pairs": 0,
+      "timing_ms": {},
+      "velocity": {}
+    },
+    "pedal": {
+      "count_mismatch": {},
+      "pairs": 0,
+      "timing_ms": {},
+      "velocity": {}
+    }
+  }
+}

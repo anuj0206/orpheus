@@ -1,6 +1,8 @@
 # Music inference
 
-Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT on an RTX 4050 Laptop GPU. Engine design is pending.
+Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT on an RTX 4050 Laptop GPU. See the [proposed experiments and engine design](PLAN.md).
+
+[Experiment 1 results and reproduction](benchmarks/experiment1.md) cover upstream eager and compiled inference, saved reference tensors and the repeated pedal-token failure.
 
 ## Reproduce from the repository root
 
