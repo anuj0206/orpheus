@@ -58,6 +58,7 @@ def stitch(runs, width, shift, delay):
 
 def metrics(ref, pred, failures):
     out = dict(capped_bins=failures)
+    out["duplicate_attacks"] = len(pred["on"]) - len({(t, p) for t, p, _ in pred["on"]})
     for kind in (*KINDS, "key"):
         s = score(ref[kind], pred["off" if kind == "key" else kind])
         for key in ("tp", "fp", "fn", "precision", "recall", "f1"):
@@ -81,6 +82,7 @@ def aggregate(rows):
     result["mean_piece_f1"] = mean(r["on_f1"] for r in rows)
     result["within_5pp"] = sum(r["delta_stock_pp"] >= -5 for r in rows)
     result["capped_bins"] = sum(r["capped_bins"] for r in rows)
+    result["duplicate_attacks"] = sum(r["duplicate_attacks"] for r in rows)
     return result
 
 
