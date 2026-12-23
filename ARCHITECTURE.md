@@ -66,9 +66,17 @@ Use non-owning `TensorView<T, Extents...>` with compile-time rank, fixed extents
 
 Validate dynamic extents and the reachable address range when constructing a view. Slicing preserves strides. Reshape without a copy only when the layout permits it. For example, slicing a contiguous BF16 key cache from [12, 4096, 64] to [12, 512, 64] preserves the head stride of 262,144 elements. Attention must honor that stride and the logical length. Represent grouped INT8 weights and their FP32 scales together.
 
-**Bound memory.** At batch one the selected INT8 weights and scales occupy 38.29 MiB. BF16 self KV at 4,096 positions occupies 72 MiB. Cross KV at 1,500 positions occupies 26.37 MiB. These are partial costs. Track all other weights, buffers, temporary storage, library workspaces and peak device memory. Allocate outside the token loop. Start with contiguous device buffers and typed shape-checked views.
+### Decision 2 · GPU memory management
+
+Allocate dedicated device buffers for weights and scales at model load. Give each inference workspace its own persistent buffers for self KV, cross KV, tokens and other state that must survive between steps. Reuse these allocations across windows while resetting their logical contents as required. Keep steady-state inference free of GPU allocations and deallocations.
+
+Preallocate one scratch arena per workspace for temporary tensors and library work areas. At initialization, lay out aligned, bounds-checked regions and expose them through typed views. Size the arena for peak simultaneous use. Sequential stages can share a region once all prior GPU reads and writes to it are ordered before reuse. Use stream dependencies when work spans streams. Keep any output needed by the next stage live until its last consumer finishes.
+
+**Bound memory.** At batch one the selected INT8 weights and scales occupy 38.29 MiB. BF16 self KV at 4,096 positions occupies 72 MiB. Cross KV at 1,500 positions occupies 26.37 MiB. These are partial costs. Track all other weights, buffers, temporary storage, library workspaces and peak device memory.
 
 **Separate capacity from work.** Reserve the full 4,096-token decoder capacity. Use causal attention over the valid prefix, with explicit masking when rounding up to a bucket. Cache per-layer cross KV for the current encoder output. A new audio window invalidates cross KV and all dependent decoder state. Re-prefill musical prompts. Bidirectional attention and window normalization make naive reuse unsafe.
+
+### Execution and frontend
 
 **Make stopping testable.** First implement one eager decode step and a CPU policy oracle. Match upstream pedal bias, ID adjustment, EOS and removal of a boundary timestamp plus its event opener. Protect prompt tokens. Then move policy and counters on device. Compare polling every 1, 4 and 8 steps. A stop flag must prevent further writes, including KV writes beyond capacity. Check full sequences before graph capture. Experiment 4's deferred fixed span cannot substitute for a stopping implementation.
 
