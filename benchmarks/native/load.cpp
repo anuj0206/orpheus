@@ -18,7 +18,7 @@ struct Sample {
 void report(const char* kind, const Sample& sample) {
     const auto& s = sample.steps;
     std::cout << R"({"phase":")" << kind << R"(","header_ms":)" << s.header_ms
-              << R"(,"read_ms":)" << s.read_ms << R"(,"validate_ms":)" << s.validate_ms
+              << R"(,"read_ms":)" << s.read_ms << R"(,"validate_and_pack_ms":)" << s.validate_ms
               << R"(,"device_setup_ms":)" << s.device_ms << R"(,"upload_ms":)" << s.upload_ms
               << R"(,"total_ms":)" << sample.total << "}\n";
 }
@@ -42,7 +42,7 @@ void benchmark_load(const char* path) {
                       << R"(","driver_api":)" << driver << R"(,"runtime":)" << runtime
                       << R"(,"precision":")" << precision_name(model.precision())
                       << R"(","device_weight_bytes":)" << model.payload().size()
-                      << R"(,"host_staging_bytes":)" << model.index().bytes << "}\n";
+                      << R"(,"host_staging_bytes":)" << trial.steps.staging_bytes << "}\n";
         } else {
             warm[i - 1] = trial.total;
         }

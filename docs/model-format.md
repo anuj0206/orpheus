@@ -45,11 +45,13 @@ The reciprocal multiply matches PyTorch CUDA scalar division. Direct FP32 divisi
 | quantization | symmetric-int8 | none |
 | group_size | 128 | 0 |
 
-Metadata values are strings. The reader supports little-endian 64-bit hosts, a 1 MiB maximum header, and the nonempty F32, I8 and BF16 tensors used here. Tensor offsets are relative to the payload. Model storage uses one immutable device allocation for the full payload. Views retain the tensor shapes and borrow this storage. All offsets in this schema are multiples of 256 bytes. The loader checks finite floating-point values, positive scales and the symmetric INT8 range. It does not authenticate a checkpoint.
+Metadata values are strings. The reader supports little-endian 64-bit hosts, a 1 MiB maximum header, and the nonempty F32, I8 and BF16 tensors used here. Tensor offsets are relative to the payload. The loader checks finite floating-point values, positive scales and the symmetric INT8 range. It does not authenticate a checkpoint.
+
+Starting with M4 the loader compacts the staging buffer in file offset order. It rounds the 30 FP32 decoder attention matrices and the vocabulary projection to BF16 once, saving 40,641,024 bytes on device. The 18 prepared projections, embeddings, norms, scales and encoder tensors retain their file types. Use `Model::index()` for the immutable device allocation and `SafeFile::index()` for disk offsets. Both layouts have 256-byte aligned offsets. The historical M2 measurements below used the file layout on the GPU.
 
 ## Validation and timing
 
-Enable GPU round-trip tests by setting either or both paths. CMake caches them until cleared. These tests load the prepared model, exercise typed views and compare each downloaded tensor to its on-disk bytes.
+Enable GPU round-trip tests by setting either or both paths. CMake caches them until cleared. These tests exercise typed views and compare each downloaded tensor to the file bytes or their CUDA BF16 round-to-nearest equivalent.
 
 ```powershell
 cmake --preset release "-DORPHEUS_INT8_MODEL:FILEPATH=$PWD/build/piano-int8.safetensors" "-DORPHEUS_BF16_MODEL:FILEPATH=$PWD/build/piano-bf16.safetensors"

@@ -210,21 +210,13 @@ void projections(Checks& c, const Model& model) {
     prefill("down", "mlp.2", gelu_input);
 
     auto audio = c.input<BF>("encoder");
-    auto cross_key = model.tensor<float,768,768>("decoder.blocks.0.cross_attn.key.weight");
-    Matrix<BF> wk(temp, {768,768});
-    to_bf16(cross_key, wk, c.stream);
+    auto wk = model.tensor<BF,768,768>("decoder.blocks.0.cross_attn.key.weight");
     auto key = c.matrix<BF>(1500,768);
     c.run("cross_key", "cross_k", key, bf_tol, [&] { c.linear.project(wk, audio, key); });
-    auto head = model.tensor<float,3419,768>("decoder.output.weight");
-    auto weight = c.matrix<BF>(3419,768);
-    to_bf16(head, weight, c.stream);
+    auto weight = model.tensor<BF,3419,768>("decoder.output.weight");
     auto logits = c.matrix<BF>(1,3419);
     auto last = cast.slice<0>(rows-1,1);
     c.run("vocab", "vocab", logits, bf_tol, [&] { c.linear.project(weight, last, logits); });
-    c.run("cast_vocab", "vocab", logits, bf_tol, [&] {
-        to_bf16(head, weight, c.stream);
-        c.linear.project(weight, last, logits);
-    });
 }
 
 void attentions(Checks& c) {

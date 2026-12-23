@@ -1,5 +1,6 @@
 #include "check.hpp"
 #include "model/model.hpp"
+#include <cstring>
 #include <iostream>
 
 int main(int argc, char** argv) try {
@@ -9,17 +10,35 @@ int main(int argc, char** argv) try {
     REQUIRE(std::string(argv[2]) == precision_name(model.precision()));
     REQUIRE(model.device() == device_profile().ordinal);
     SafeFile input(argv[1]);
-    REQUIRE(input.index().bytes == model.payload().size());
+    REQUIRE(model.index().bytes == model.payload().size());
+    REQUIRE(input.index().bytes - model.payload().size() == (30 * 768 * 768 + 3419 * 768) * 2);
+    int converted = 0;
     std::vector<std::byte> expected, result;
     for (const auto& [name, entry] : input.index().tensors) {
         expected.resize(entry.spec.bytes());
-        result.resize(expected.size());
         input.read(entry.offset, expected);
+        const auto& gpu = model.index().tensors.at(name);
+        REQUIRE(gpu.spec.shape == entry.spec.shape);
+        REQUIRE(gpu.offset % 256 == 0);
+        if (gpu.spec.type != entry.spec.type) {
+            REQUIRE(entry.spec.type == DType::f32 && gpu.spec.type == DType::bf16);
+            REQUIRE(name.starts_with("decoder."));
+            ++converted;
+            for (std::size_t i = 0; i < expected.size(); i += 4) {
+                float x;
+                std::memcpy(&x, expected.data() + i, sizeof(x));
+                const auto rounded = __float2bfloat16_rn(x);
+                std::memcpy(expected.data() + i/2, &rounded, 2);
+            }
+            expected.resize(gpu.spec.bytes());
+        }
+        result.resize(expected.size());
         check(cudaMemcpy(result.data(), model.payload().data() + model.index().tensors.at(name).offset,
                          result.size(), cudaMemcpyDeviceToHost));
         if (expected != result) throw std::runtime_error("GPU copy mismatch: " + name);
     }
 
+    REQUIRE(converted == 31);
     const std::string weight = "decoder.blocks.0.attn.combined_qkv.weight";
     const auto position = model.tensor<float, 4096, 768>("decoder.positional_embedding");
     REQUIRE(position.stride(0) == 768);
@@ -32,7 +51,7 @@ int main(int argc, char** argv) try {
             REQUIRE(q.scales.extent(0) == q.weights.extent(0));
             REQUIRE(q.scales.extent(1) * group_size == q.weights.extent(1));
             const auto* ptr = reinterpret_cast<const std::byte*>(q.scales.data());
-            REQUIRE(ptr == model.payload().data() + input.index().tensors.at(scale_name(item.name)).offset);
+            REQUIRE(ptr == model.payload().data() + model.index().tensors.at(scale_name(item.name)).offset);
         }
     } else {
         const auto qkv = model.tensor<__nv_bfloat16, 2304, 768>(weight);

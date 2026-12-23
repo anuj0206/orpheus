@@ -10,6 +10,7 @@
 namespace orpheus {
 struct LoadTimings {
     double header_ms{}, read_ms{}, validate_ms{}, device_ms{}, upload_ms{};
+    std::size_t staging_bytes{};
 };
 
 struct Int8Projection {
