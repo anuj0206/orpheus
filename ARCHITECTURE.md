@@ -101,6 +101,8 @@ Resolve the kernel plan before sizing scratch storage and capturing graphs. Chec
 
 **Load directly.** The initial runtime accepts a complete prepared Safetensors file. Validate the schema version, architecture, precision, layout, quantization metadata, tensor names, shapes, types and byte ranges before upload. An upstream checkpoint should produce a clear conversion instruction. Loading a prepared model requires neither the source checkpoint nor startup quantization. Keep the on-disk layout hardware independent.
 
+**M3 review Q1 · GPU weight layout (planned).** Keep the prepared files unchanged. At load time, convert the decoder's FP32 attention projections and vocabulary head to BF16 and retain only BF16 for those matrices on the GPU. Keep embeddings, LayerNorm parameters and quantization scales in FP32. Preserve the 18 selected projections in their prepared precision. Defer encoder choices until M7. The M2 loader currently mirrors the file payload. Give the new device layout its own offsets and validate converted tensors against BF16 reference bytes.
+
 **Measure startup.** Report one-time conversion separately from cold and warm time to ready, including file reads, validation and GPU upload. Consider automatic conversion and cache management later if startup measurements or user experience justify supporting the original checkpoint directly.
 
 ### Decision 6 · Layered C++20 API
