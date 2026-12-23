@@ -1,6 +1,6 @@
 # Orpheus engine design
 
-Orpheus is the native inference engine. Aria-AMT is the upstream transcription model. This document records design decisions after [Experiments 1–6](README.md). M3 includes the [native runtime](docs/development.md), [prepared model format and GPU loader](docs/model-format.md) and [decoder operations](docs/decoder-ops.md). The last link also tracks the open questions for M4. Decoder assembly is still planned.
+Orpheus is the native inference engine. Aria-AMT is the upstream transcription model. This document records design decisions after [Experiments 1–6](README.md). M4 connects the [native runtime](docs/development.md), [prepared model loader](docs/model-format.md) and [decoder operations](docs/decoder-ops.md) into a [six-block decoder](docs/decoder.md). See the [measurements, parity gaps and review questions](benchmarks/native/m4.md).
 
 ## First release
 
@@ -111,7 +111,7 @@ Resolve the kernel plan before sizing scratch storage and capturing graphs. Chec
 
 **Load directly.** The initial runtime accepts a complete prepared Safetensors file. Validate the schema version, architecture, precision, layout, quantization metadata, tensor names, shapes, types and byte ranges before upload. An upstream checkpoint should produce a clear conversion instruction. Loading a prepared model requires neither the source checkpoint nor startup quantization. Keep the on-disk layout hardware independent.
 
-**M3 review Q1 · GPU weight layout (planned).** Keep the prepared files unchanged. At load time, convert the decoder's FP32 attention projections and vocabulary head to BF16 and retain only BF16 for those matrices on the GPU. Keep embeddings, LayerNorm parameters and quantization scales in FP32. Preserve the 18 selected projections in their prepared precision. Defer encoder choices until M7. The M2 loader currently mirrors the file payload. Give the new device layout its own offsets and validate converted tensors against BF16 reference bytes.
+**M3 review Q1 · GPU weight layout.** The loader converts the decoder's FP32 attention projections and vocabulary head to BF16 and retains only BF16 for those matrices on the GPU. Embeddings, LayerNorm parameters and quantization scales stay FP32. The 18 selected projections retain their prepared precision. The new device layout has independent offsets and tests against BF16 reference bytes. The prepared file schema remains unchanged. Defer encoder choices until M7.
 
 **Measure startup.** Report one-time conversion separately from cold and warm time to ready, including file reads, validation and GPU upload. Consider automatic conversion and cache management later if startup measurements or user experience justify supporting the original checkpoint directly.
 

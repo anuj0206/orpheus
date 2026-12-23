@@ -42,3 +42,5 @@ Keep native benchmarks under `benchmarks/native/`. Run a Release build outside t
 The initial benchmark times 16 MiB device fills, excluding setup, warmup and result download. It checks the entire output before reporting. This tests the measurement harness only. It provides no estimate of model throughput.
 
 Use [the M3 reference harness](decoder-ops.md) for individual CUDA operations. The default `ops` test uses synthetic inputs without any checkpoint. The optional `ops_reference` test and `orpheus-bench --ops` use the same per-operation comparisons against a saved PyTorch fixture.
+
+The [M4 decoder](decoder.md) adds a checkpoint-free `policy` test and two optional reference tests. Use `orpheus-decoder` for saved-window generation, strict comparison and integrated timings.

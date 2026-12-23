@@ -1,0 +1,108 @@
+# M4 · Native decoding from saved features
+
+[Results and review questions](../benchmarks/native/m4.md) · [Internal C++ API](../src/inference/decoder.hpp) · [Reference and benchmark driver](../benchmarks/native/decoder.cpp)
+
+Build the [native tools](development.md) and [prepare weights](model-format.md). The decoder consumes one saved window at a time. Python, the source checkpoint and the upstream code are only required to produce reference data or score predictions. Native decoding starts after the audio encoder. It does not perform file stitching, silence correction or MIDI export.
+
+## Run a window
+
+`orpheus-decoder --generate` accepts one or more Safetensors files. Each needs a contiguous FP32 `encoder` of shape [1500,768] and an FP32 vector `prompt` of integral token IDs. The fixture format uses exact small integers in FP32 because the native Safetensors reader has no integer type wider than I8. Use [0] for a fresh context. A continuation starts with optional held keys or pedal followed by BOS and complete event history.
+
+~~~powershell
+$decoder = ".\build\native\release\orpheus-decoder.exe"
+& $decoder --generate build/piano-int8.safetensors build/m4/int8-short-0.safetensors
+~~~
+
+Each JSON line contains the input stem, precision, number of choices, stopping reason, generated IDs after trimming and the number of leading IDs forming complete events. Exclude any remaining partial event and EOS when consuming that prefix. A budget or context stop is an incomplete window even when every returned token forms a complete event.
+
+## Execution contract
+
+- `Decoder` owns one single-caller workspace and shares an immutable model. Keep the same CUDA device current. `generate` borrows host inputs until it returns and produces owned output. The experimental C++ request defaults to polling every step. The bulk generation command uses four. Polling options are 1, 4 and 8.
+- Every window rewrites cross KV for all six blocks and processes the entire prompt. Valid self KV length starts over, so stale storage is inaccessible. The last prefill row yields choice zero. Each further step appends the previous choice to the self cache, attends to its valid prefix and reuses the window's cross KV.
+- The GPU stores the sequence, position, logical length, choice count and stop reason. The position is also the valid self KV count before the next step. Queued steps after a stop can run scratch computations. They skip token and KV writes. The host observes cancellation between groups. The library drains its stream before returning.
+- A 72 MiB self cache and 26.37 MiB cross cache persist across calls. One arena holds FP32 residual and normalized rows, BF16 intermediates, logits, reusable INT8 unpack space and a dedicated cuBLAS workspace. Encoder staging shares temporary storage with decoder activations. The measured explicit workspace is 166.90 MiB including caches and control buffers. CUDA context, library internals and host diagnostics are excluded.
+- [Selection](../src/cuda/kernels/select.cu) rejects nonfinite logits. It rounds the 1.05 multiplier on pedal-off ID 389 back to BF16, breaks ties by smaller ID, and rounds the probability-weighted local ID to nearest even. The local set includes the winner and IDs at least 392 within two bins. This last adjustment can change the token even when the top two scores agree across implementations.
+- EOS (1) is retained. A timestamp at or beyond 20 seconds (ID 2418) ends generation and removes the opener preceding it without trimming the prompt. The 4096-slot cache supports index 4095. As in upstream batch-one inference, generation reserves the final sequence slot for padding. It returns a context stop at length 4095. It never returns padding as music.
+
+## Reproduce reference checks
+
+Use the WSL environment and the compiled fixtures from [Experiment 1](../benchmarks/experiment1.md) plus the `gemv.so` build command from [Experiment 6](../benchmarks/experiment6.md). Run from the repository root. The script uses the pinned upstream model and its prefill, single-token math attention and token adjustment. It reuses identical FP32 embeddings and prompts for each precision. No native outputs feed the reference.
+
+~~~bash
+source ~/aria-bench1/bin/activate
+python tests/reference/decoder.py
+# Optional control changing only the upstream prefill attention backend
+python tests/reference/decoder.py --math-prefill --out build/m4math
+~~~
+
+In the Windows developer shell, configure both models or only the mode being tested.
+
+~~~powershell
+cmake --preset release "-DORPHEUS_INT8_MODEL:FILEPATH=$PWD/build/piano-int8.safetensors" `
+  "-DORPHEUS_BF16_MODEL:FILEPATH=$PWD/build/piano-bf16.safetensors" `
+  "-DORPHEUS_DECODER_FIXTURES:PATH=$PWD/build/m4"
+cmake --build --preset release
+ctest --preset release
+$decoder = ".\build\native\release\orpheus-decoder.exe"
+& $decoder --verify build/piano-int8.safetensors build/m4
+& $decoder --strict build/piano-int8.safetensors build/m4
+& $decoder --bench build/piano-int8.safetensors build/m4
+~~~
+
+The default `policy` test needs no model. The optional CTest runs use `--verify`. Clear `ORPHEUS_DECODER_FIXTURES` to disable them. The driver checks every upstream choice on identical logits using the independent CPU policy and the GPU. It then forces each reference prefix, compares six prefill block outputs and all raw next logits, and runs unrestricted generation under all three polling schedules. The silence probe has a 64-choice budget in both implementations. A poisoned encoder followed by a clean request tests cache reset. Invalid prompts, cancellation before submission, partial events and repeated polling are covered.
+
+These are numerical **regression bounds** for the M4 fixtures. They were set after observing the initial comparison and do not establish musical equivalence. Every element must be finite and both limits apply.
+
+| Comparison | Maximum absolute error | RMSE |
+| --- | ---: | ---: |
+| First prefill block | 0.025 | 0.0015 |
+| Each prefill block | 0.25 | 0.012 |
+| First raw logits | 0.30 | 0.03 |
+| All forced raw logits | 0.75 | 0.025 |
+
+Verification requires consistent stop reasons and selection counts, exact short generation, the same number of occurrences of each attack pitch, release pitch and pedal direction, and identical outputs across polling intervals. For music it flags more than two forced-choice differences per fixture, timing shifts over 50 ms or velocity shifts over five. Each mismatch includes the first divergent zero-based step, competing IDs, biased logits, top-two margins and event changes. Match events by type, pitch or pedal direction and occurrence index. The report preserves reordering separately.
+
+**Use `--strict` to check exact parity.** It additionally exits 2 on any remaining token divergence. Exit 1 denotes a failed check or execution error. The default numerical checks can pass while the strict gate fails. Do not approve release from the regression checks alone.
+
+## Check against aligned MIDI
+
+Use the existing Experiment 3 WAV and MIDI files and `build/experiment6/runs.json`. The encoder is upstream PyTorch in both modes. Only the decoder is native. The script checks source hashes and uses the Experiment 6 scoring rules with an independent assignment cross-check. The scoring region is seconds 10 through 20. Release and pedal-extended ending scores use the same predicted off events against different labels.
+
+~~~bash
+python tests/reference/decoder_validation.py encode
+~~~
+
+~~~powershell
+$windows = (Get-ChildItem build/m4-validation/*.safetensors).FullName
+foreach ($mode in "int8", "bf16") {
+  & .\build\native\release\orpheus-decoder.exe --generate "build/piano-$mode.safetensors" $windows |
+    Set-Content -Encoding ascii "build/m4-validation/$mode.jsonl"
+}
+~~~
+
+~~~bash
+python tests/reference/decoder_validation.py score
+~~~
+
+Keep large fixtures and raw musical sequences under `build/`. The comparison writes per-recording scores to `build/m4-validation/scores.csv`.
+
+## Diagnose individual validation failures
+
+After generating and scoring the validation windows, run the targeted reference capture in WSL.
+
+~~~bash
+python tests/reference/decoder.py --validation --out build/m4-probes
+~~~
+
+Run the Windows comparison on the resulting traces. `--compare` checks policy and forced replay, then reports unconstrained differences for each supplied trace. It allows new event counts. Exit 2 indicates token differences. The numerical regression bounds above are specific to the three fixed fixtures.
+
+~~~powershell
+foreach ($mode in "int8", "bf16") {
+  $files = (Get-ChildItem "build/m4-probes/$mode-*.safetensors").FullName
+  & .\build\native\release\orpheus-decoder.exe --compare "build/piano-$mode.safetensors" $files |
+    Set-Content -Encoding ascii "build/m4-validation/$mode-probes.jsonl"
+  if ($LASTEXITCODE -eq 1) { throw "Comparison failed" }
+}
+~~~
+
+Finally, run `python tests/reference/decoder_validation.py probes` in WSL. It joins the eager, compiled and native counts, checks replay against the bulk output, and removes raw token sequences from the saved report.
