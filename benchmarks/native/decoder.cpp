@@ -108,7 +108,68 @@ void matching(const Result& a, const Result& b) {
             a.complete == b.complete && a.stop == b.stop, "unstable free generation");
 }
 
-void verify(Decoder& decoder, SafeFile& file, const std::string& key, json report) {
+// Match by event kind, pitch (or pedal direction), and ordinal within
+// that group. This preserves repeated strikes through same-time reordering.
+struct MusicalEvent {
+    int time, velocity, ordinal;
+};
+using Events = std::map<std::pair<int, int>, MusicalEvent>;
+
+Events parse(std::span<const int> sequence) {
+    Events events;
+    std::map<int, int> occurrences;
+    if (!sequence.empty() && sequence.back() == 1) sequence = sequence.first(sequence.size() - 1);
+    while (!sequence.empty()) {
+        const int op = sequence.front();
+        const bool on = op <= 260;
+        require(op >= 133 && op <= 390 && sequence.size() >= (on ? 3 : 2) &&
+                sequence[1] >= 418 && sequence[1] < boundary, "malformed generated event");
+        const int velocity = on ? (sequence[2] - 392) * 5 : 0;
+        require(velocity >= 0 && velocity <= 125, "invalid velocity");
+        events.emplace(std::pair{op, ++occurrences[op]},
+                       MusicalEvent{(sequence[1] - 418) * 10, velocity, int(events.size())});
+        sequence = sequence.subspan(on ? 3 : 2);
+    }
+    return events;
+}
+
+json compare_events(const std::vector<int>& reference, const std::vector<int>& native) {
+    const auto ref = parse(reference), actual = parse(native);
+    int on = 0, off = 0, pedal = 0, missing = 0, reordered = 0;
+    json differences = json::array();
+    for (const auto& [id, a] : ref) {
+        const auto [op, count] = id;
+        if (op <= 260) ++on;
+        else if (op <= 388) ++off;
+        else ++pedal;
+        if (!actual.contains(id)) {
+            ++missing;
+            continue;
+        }
+        const auto b = actual.at(id);
+        if (b.ordinal != a.ordinal) ++reordered;
+        if (a.time == b.time && a.velocity == b.velocity) continue;
+        json change{{"occurrence", count}, {"reference_ms", a.time}, {"delta_ms", b.time - a.time}};
+        if (op <= 260) {
+            change.update({{"kind", "on"}, {"pitch", op - 133}, {"velocity", a.velocity},
+                           {"delta_velocity", b.velocity - a.velocity}});
+        } else if (op <= 388) {
+            change.update({{"kind", "off"}, {"pitch", op - 261}});
+        } else {
+            change["kind"] = op == 389 ? "pedal_up" : "pedal_down";
+        }
+        differences.push_back(std::move(change));
+    }
+    return {{"on", on}, {"off", off}, {"pedal", pedal}, {"missing", missing},
+            {"extra", int(actual.size()) - int(ref.size()) + missing},
+            {"reordered", reordered}, {"changes", differences}};
+}
+
+void check_errors(const json& error, double max_abs, double rmse) {
+    require(error.at("max_abs") <= max_abs && error.at("rmse") <= rmse, "numerical regression");
+}
+
+bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json report) {
     auto encoder = read<float>(file, "encoder", {1500, 768});
     const auto prompt = ids(file, "prompt"), choices = ids(file, "ids");
     const auto blocks = read<float>(file, "blocks", {6, prompt.size(), 768});
@@ -152,12 +213,44 @@ void verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
     report["stop"] = name(free.stop);
     report["last"] = free.last;
     report["complete"] = free.complete;
-    report["exact"] = free.tokens == expected && free.stop == stop && free.last == choices.back();
+    const bool exact = free.tokens == expected && free.stop == stop && free.last == choices.back()
+                       && free.steps == int(choices.size()) && mismatches == 0;
+    report["exact"] = exact;
+    report["events"] = compare_events(expected, free.tokens);
     report["reference"] = expected;
     report["native"] = free.tokens;
     std::cout << report.dump() << std::endl;
-    require(free.stop == stop, "unexpected free stop");
+    require(free.stop == stop && free.steps == int(choices.size()), "unexpected free stop");
+    require(free.complete + (stop == Stop::eos) == int(free.tokens.size()), "incomplete event");
+    if (!exact) {
+        const auto [a, b] = std::mismatch(expected.begin(), expected.end(),
+                                          free.tokens.begin(), free.tokens.end());
+        if (a != expected.end() && b != free.tokens.end()) {
+            require(report.at("first_difference").at("step") == a - expected.begin() &&
+                    report.at("first_difference").at("native") == *b, "unexplained free divergence");
+        }
+    }
+    // Regression checks for these fixed traces. Exact parity is a separate gate.
+    check_errors(report["blocks"][0], 0.025, 0.0015);
+    for (const auto& layer : report["blocks"]) check_errors(layer, 0.25, 0.012);
+    check_errors(report["first_logits"], 0.30, 0.03);
+    check_errors(report["logits"], 0.75, 0.025);
+    require(report["events"]["missing"] == 0 && report["events"]["extra"] == 0,
+            "missing or extra event");
+    if (!silence) {
+        require(mismatches <= 2, "more forced choices changed");
+        for (const auto& delta : report["events"]["changes"])
+            require(std::abs(delta.at("delta_ms").get<int>()) <= 50 &&
+                    std::abs(delta.value("delta_velocity", 0)) <= 5, "event regression");
+    }
     if (key == "short-0") {
+        require(exact, "short reference must match exactly");
+        for (auto invalid : {std::vector<int>{-1}, {0, 3419}, {0, 133, 418}, {0, 0}}) {
+            bool rejected = false;
+            try { decoder.generate({encoder, invalid, 1}); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected, "invalid prompt accepted");
+        }
         std::stop_source source;
         source.request_stop();
         r.cancel = source.get_token();
@@ -167,9 +260,14 @@ void verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
         const auto partial = decoder.generate(r);
         require(partial.stop == Stop::budget && !partial.complete && partial.steps == 2,
                 "published unfinished event");
+        const float saved = encoder[0];
         encoder[0] = std::numeric_limits<float>::quiet_NaN();
         require(decoder.generate(r).stop == Stop::nonfinite, "missed invalid features");
+        encoder[0] = saved;
+        r.budget = 256;
+        matching(free, decoder.generate(r)); // including after poisoned KV
     }
+    return exact;
 }
 
 void measure(Decoder& decoder, SafeFile& file, const std::string& key, const json& base) {
@@ -222,9 +320,11 @@ void measure(Decoder& decoder, SafeFile& file, const std::string& key, const jso
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 4 || (std::string_view(argv[1]) != "--verify" && std::string_view(argv[1]) != "--bench"))
-        throw std::invalid_argument("usage: orpheus-decoder --verify|--bench MODEL FIXTURE_DIR");
-    const bool bench = std::string_view(argv[1]) == "--bench";
+    const std::string_view action = argc > 1 ? argv[1] : "";
+    if (argc != 4 || (action != "--verify" && action != "--strict" && action != "--bench"))
+        throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench MODEL FIXTURE_DIR");
+    const bool bench = action == "--bench";
+    bool exact = true;
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     const std::string mode = precision_name(model->precision());
     Decoder decoder(model);
@@ -239,7 +339,11 @@ int main(int argc, char** argv) try {
                   {"driver_api", driver}, {"runtime", runtime}, {"model_bytes", model->payload().size()},
                   {"workspace_bytes", decoder.workspace_bytes()}};
         if (bench) measure(decoder, file, key, base);
-        else verify(decoder, file, key, base);
+        else if (!verify(decoder, file, key, base)) exact = false;
+    }
+    if (!exact) {
+        std::cerr << mode << " has reference differences. Review event deltas before release.\n";
+        if (action == "--strict") return 2;
     }
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
