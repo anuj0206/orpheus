@@ -8,6 +8,8 @@ Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT o
 
 [Experiment 3](benchmarks/experiment3.md) expands the lookahead sweep to 12 recordings, 1,035 attacks and 50 ms updates, including note endings and pedal changes.
 
+[Experiment 4](benchmarks/experiment4.md) profiles compiled decoder kernels, host synchronization and cache capacity on the RTX 4050.
+
 ## Reproduce from the repository root
 
 The local run reused the sibling neural-audio-inference-engine Python environment with CUDA PyTorch, torchaudio and safetensors. Use matching PyTorch and torchaudio 2.8 builds. Only use trusted upstream code.

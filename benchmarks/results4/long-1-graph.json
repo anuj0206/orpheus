@@ -1,0 +1,106 @@
+{
+  "steps": 64,
+  "wall_ms": 3.9884013125,
+  "gpu_busy_ms": 1.979089453125,
+  "no_gpu_activity_ms": 2.009311859375,
+  "sync_ms": 2.139407109375,
+  "sync_overlapping_gpu_ms": 1.75911540625,
+  "graph_envelope_ms": 1.884515203125,
+  "graph_kernels_ms": 0.0,
+  "other_kernels_ms": 0.054108453125,
+  "non_graph_launch_count": 40.0,
+  "gpu_groups": {},
+  "graph_kernels": {},
+  "host_api": {
+    "cudaStreamSynchronize_v3020": {
+      "calls": 11.0,
+      "ms": 2.139407109375
+    },
+    "cudaLaunchKernel_v7000": {
+      "calls": 34.0,
+      "ms": 0.374661625
+    },
+    "cudaMemcpyAsync_v3020": {
+      "calls": 14.0,
+      "ms": 0.193335859375
+    },
+    "cuLaunchKernel": {
+      "calls": 6.0,
+      "ms": 0.0640134375
+    },
+    "cudaGraphLaunch_v10000": {
+      "calls": 1.0,
+      "ms": 0.058006359375
+    },
+    "cudaStreamIsCapturing_v10000": {
+      "calls": 2.0,
+      "ms": 0.001904234375
+    },
+    "cudaDeviceSynchronize_v3020": {
+      "calls": 0.015625,
+      "ms": 0.00069603125
+    }
+  },
+  "host_ranges": {
+    "iteration": {
+      "calls": 1.0,
+      "ms": 3.984331203125
+    },
+    "update": {
+      "calls": 1.0,
+      "ms": 0.72325278125
+    },
+    "adjust": {
+      "calls": 1.0,
+      "ms": 0.5597765625
+    },
+    "decoder": {
+      "calls": 1.0,
+      "ms": 0.434540265625
+    }
+  },
+  "sync_by_phase": {
+    "after decoder": {
+      "calls": 1.0,
+      "ms": 1.801768453125
+    },
+    "update": {
+      "calls": 6.0,
+      "ms": 0.210064875
+    },
+    "adjust": {
+      "calls": 2.0,
+      "ms": 0.06728178125
+    },
+    "after update": {
+      "calls": 2.0,
+      "ms": 0.060292
+    }
+  },
+  "copies": {
+    "8:4608000": {
+      "calls": 1.0,
+      "ms": 0.02649403125
+    },
+    "2:4": {
+      "calls": 5.0,
+      "ms": 0.007851140625
+    },
+    "2:1": {
+      "calls": 2.0,
+      "ms": 0.0031705
+    },
+    "1:4": {
+      "calls": 4.0,
+      "ms": 0.001182609375
+    },
+    "8:8": {
+      "calls": 1.0,
+      "ms": 0.000947046875
+    },
+    "8:4": {
+      "calls": 1.0,
+      "ms": 0.00082046875
+    }
+  }
+}
