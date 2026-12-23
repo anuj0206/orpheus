@@ -1,0 +1,245 @@
+{
+  "start": 10000,
+  "end": 15000,
+  "bin_ms": 250,
+  "pieces": {
+    "476": {
+      "history": {
+        "steps": 60,
+        "stop": "eos"
+      },
+      "prompt_len": 60,
+      "prompt_hash": "ec4ba3a5b148d44e87a7702a99924ec3f58a1b76ef0199dd57c7977ca73f0a3a",
+      "wav_hash": "68517ab9122a651d981d25d364c7de0ab621b0a0606b41a8167d0edbc25eac9d",
+      "source": {
+        "canonical_composer": "Franz Schubert / Franz Liszt",
+        "canonical_title": "Der Mueller und der Bach",
+        "split": "validation",
+        "year": "2018",
+        "midi_filename": "2018/MIDI-Unprocessed_Recital9-11_MID--AUDIO_09_R1_2018_wav--3.midi",
+        "audio_filename": "2018/MIDI-Unprocessed_Recital9-11_MID--AUDIO_09_R1_2018_wav--3.wav",
+        "duration": "301.624965469"
+      },
+      "midi_hash": "5643c30e6af513f3cb690a46fc4e7c3213eb8701cac7ad442845dcc6ed835a6a",
+      "labels": 11,
+      "scores": {
+        "stock": {
+          "tp": 11,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "onset_mae_ms": 4.5170545454544815,
+          "velocity_mae": 2.8181818181818183
+        },
+        "full": {
+          "tp": 11,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "onset_mae_ms": 4.924254545454625,
+          "velocity_mae": 3.090909090909091
+        },
+        "0": {
+          "tp": 7,
+          "fp": 0,
+          "fn": 4,
+          "precision": 1.0,
+          "recall": 0.6363636363636364,
+          "f1": 0.7777777777777778,
+          "onset_mae_ms": 4.099728571428776,
+          "velocity_mae": 3.2857142857142856,
+          "capped_bins": []
+        },
+        "50": {
+          "tp": 9,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.8181818181818182,
+          "f1": 0.9,
+          "onset_mae_ms": 4.884277777777849,
+          "velocity_mae": 4.111111111111111,
+          "capped_bins": []
+        },
+        "100": {
+          "tp": 9,
+          "fp": 1,
+          "fn": 2,
+          "precision": 0.9,
+          "recall": 0.8181818181818182,
+          "f1": 0.8571428571428571,
+          "onset_mae_ms": 4.884277777777849,
+          "velocity_mae": 4.111111111111111,
+          "capped_bins": []
+        },
+        "250": {
+          "tp": 9,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.8181818181818182,
+          "f1": 0.9,
+          "onset_mae_ms": 4.884277777777849,
+          "velocity_mae": 4.111111111111111,
+          "capped_bins": []
+        },
+        "500": {
+          "tp": 9,
+          "fp": 1,
+          "fn": 2,
+          "precision": 0.9,
+          "recall": 0.8181818181818182,
+          "f1": 0.8571428571428571,
+          "onset_mae_ms": 4.884277777777849,
+          "velocity_mae": 4.666666666666667,
+          "capped_bins": []
+        },
+        "1000": {
+          "tp": 11,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.9166666666666666,
+          "recall": 1.0,
+          "f1": 0.9565217391304348,
+          "onset_mae_ms": 4.924254545454625,
+          "velocity_mae": 4.181818181818182,
+          "capped_bins": []
+        },
+        "2000": {
+          "tp": 11,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.9166666666666666,
+          "recall": 1.0,
+          "f1": 0.9565217391304348,
+          "onset_mae_ms": 4.924254545454625,
+          "velocity_mae": 4.181818181818182,
+          "capped_bins": []
+        }
+      }
+    },
+    "566": {
+      "history": {
+        "steps": 892,
+        "stop": "boundary"
+      },
+      "prompt_len": 891,
+      "prompt_hash": "308b6a018577b673ba3a6f6df8f76ea5ade3690a3a36e2774485065026e75462",
+      "wav_hash": "c830fd51545c9186d34992238bdf26f981afbc41261d0750978f095a13c6189e",
+      "source": {
+        "canonical_composer": "Fr\u00e9d\u00e9ric Chopin",
+        "canonical_title": "Etude Op. 10 No. 5 in G-flat Major",
+        "split": "validation",
+        "year": "2017",
+        "midi_filename": "2017/MIDI-Unprocessed_058_PIANO058_MID--AUDIO-split_07-07-17_Piano-e_2-02_wav--2.midi",
+        "audio_filename": "2017/MIDI-Unprocessed_058_PIANO058_MID--AUDIO-split_07-07-17_Piano-e_2-02_wav--2.wav",
+        "duration": "95.57645475"
+      },
+      "midi_hash": "ebf94c93cf21f85b71ac7066b2d8d49a5a9220720e67994680f78e4cfafe3756",
+      "labels": 109,
+      "scores": {
+        "stock": {
+          "tp": 107,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.981651376146789,
+          "f1": 0.9907407407407407,
+          "onset_mae_ms": 4.3613672897196505,
+          "velocity_mae": 2.6261682242990654
+        },
+        "full": {
+          "tp": 107,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.981651376146789,
+          "f1": 0.9907407407407407,
+          "onset_mae_ms": 4.933799065420572,
+          "velocity_mae": 2.6448598130841123
+        },
+        "0": {
+          "tp": 101,
+          "fp": 2,
+          "fn": 8,
+          "precision": 0.9805825242718447,
+          "recall": 0.926605504587156,
+          "f1": 0.9528301886792453,
+          "onset_mae_ms": 4.397689108910896,
+          "velocity_mae": 3.722772277227723,
+          "capped_bins": []
+        },
+        "50": {
+          "tp": 106,
+          "fp": 2,
+          "fn": 3,
+          "precision": 0.9814814814814815,
+          "recall": 0.9724770642201835,
+          "f1": 0.9769585253456221,
+          "onset_mae_ms": 3.755896226415094,
+          "velocity_mae": 2.9056603773584904,
+          "capped_bins": []
+        },
+        "100": {
+          "tp": 107,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.981651376146789,
+          "f1": 0.9907407407407407,
+          "onset_mae_ms": 3.9992214953271006,
+          "velocity_mae": 2.8130841121495327,
+          "capped_bins": []
+        },
+        "250": {
+          "tp": 106,
+          "fp": 0,
+          "fn": 3,
+          "precision": 1.0,
+          "recall": 0.9724770642201835,
+          "f1": 0.986046511627907,
+          "onset_mae_ms": 3.9720905660377404,
+          "velocity_mae": 2.792452830188679,
+          "capped_bins": []
+        },
+        "500": {
+          "tp": 107,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.981651376146789,
+          "f1": 0.9907407407407407,
+          "onset_mae_ms": 4.1394065420560855,
+          "velocity_mae": 2.7383177570093458,
+          "capped_bins": []
+        },
+        "1000": {
+          "tp": 107,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.981651376146789,
+          "f1": 0.9907407407407407,
+          "onset_mae_ms": 4.22507757009346,
+          "velocity_mae": 2.822429906542056,
+          "capped_bins": []
+        },
+        "2000": {
+          "tp": 107,
+          "fp": 0,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.981651376146789,
+          "f1": 0.9907407407407407,
+          "onset_mae_ms": 4.135513084112156,
+          "velocity_mae": 2.7757009345794392,
+          "capped_bins": []
+        }
+      }
+    }
+  }
+}

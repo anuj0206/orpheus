@@ -4,6 +4,8 @@ Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT o
 
 [Experiment 1 results and reproduction](benchmarks/experiment1.md) cover upstream eager and compiled inference, saved reference tensors and the repeated pedal-token failure.
 
+[Experiment 2 pilot](benchmarks/experiment2.md) measures onset accuracy as a function of available future audio on two MAESTRO validation excerpts.
+
 ## Reproduce from the repository root
 
 The local run reused the sibling neural-audio-inference-engine Python environment with CUDA PyTorch, torchaudio and safetensors. Use matching PyTorch and torchaudio 2.8 builds. Only use trusted upstream code.
