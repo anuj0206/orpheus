@@ -87,6 +87,16 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 **Make stopping testable.** First implement one eager decode step and a CPU policy oracle. Match upstream pedal bias, ID adjustment, EOS and removal of a boundary timestamp plus its event opener. Protect prompt tokens. Then move policy and counters on device. Compare polling every 1, 4 and 8 steps. A stop flag must prevent further writes, including KV writes beyond capacity. Check full sequences before graph capture. Experiment 4's deferred fixed span cannot substitute for a stopping implementation.
 
+### Decision 4 · Kernel organization and hardware-aware dispatch
+
+Keep model code behind thin operation interfaces that support fused operations. Use cuBLAS and cuFFT for standard workloads and selectively specialize CUDA kernels for known dimensions such as the 64-element attention head. Test and benchmark implementations independently through the same operation interfaces.
+
+At initialization, check GPU compute capability, precision support and kernel resource requirements against the available implementations. Select validated defaults per operation and workload (prefill, single-token decode and any attention buckets). Allow explicit benchmark overrides subject to the same checks. Use a compatible fallback that preserves the requested precision or report which requirement the device cannot meet.
+
+Resolve the kernel plan before sizing scratch storage and capturing graphs. Check the resulting memory budget against available VRAM. Eager execution and graph capture use the same selections. Keep device queries and candidate selection outside the token loop.
+
+**Stretch goal.** Once multiple validated implementations exist, optionally benchmark a small candidate list per operation on the user's GPU. Cache results by device, driver, engine build, model, precision and workload. The first release requires no tuning run or generic kernel registry.
+
 ### Audio frontend
 
 Use cuFFT for the 2048- and 800-point transforms with 160-sample hops. Match centered padding, final-frame exclusion, mel filters and shared log normalization. Validate 512 × 3000 features and 1500 × 768 encoder output before tuning. Prefer library GEMMs until profiles identify a reason to specialize.
