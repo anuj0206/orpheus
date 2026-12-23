@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.25)
+project(orpheus LANGUAGES CXX CUDA)
+
+find_package(CUDAToolkit REQUIRED)
+include(CTest)
+option(ORPHEUS_BUILD_BENCHMARKS "Build standalone GPU benchmarks" ON)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CUDA_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CUDA_EXTENSIONS OFF)
+set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
+
+add_library(orpheus STATIC src/runtime/device.cpp)
+target_include_directories(orpheus PRIVATE src)
+target_link_libraries(orpheus PRIVATE CUDA::cudart)
+
+function(orpheus_program target source)
+    add_executable(${target} ${source})
+    target_include_directories(${target} PRIVATE src)
+    target_link_libraries(${target} PRIVATE orpheus CUDA::cudart)
+endfunction()
+
+if(BUILD_TESTING)
+    function(orpheus_test name source label)
+        orpheus_program(test_${name} ${source})
+        add_test(NAME ${name} COMMAND test_${name})
+        set_tests_properties(${name} PROPERTIES LABELS ${label} TIMEOUT 60)
+        if(label STREQUAL "gpu")
+            set_tests_properties(${name} PROPERTIES RESOURCE_LOCK gpu)
+        endif()
+    endfunction()
+
+    orpheus_test(smoke tests/smoke.cu gpu)
+    target_link_libraries(test_smoke PRIVATE CUDA::cublas CUDA::cufft)
+endif()
+
+if(ORPHEUS_BUILD_BENCHMARKS)
+    orpheus_program(orpheus-bench benchmarks/native/main.cpp)
+endif()
