@@ -87,6 +87,8 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 **Make stopping testable.** First implement one eager decode step and a CPU policy oracle. Match upstream pedal bias, ID adjustment, EOS and removal of a boundary timestamp plus its event opener. Protect prompt tokens. Then move policy and counters on device. Compare polling every 1, 4 and 8 steps. A stop flag must prevent further writes, including KV writes beyond capacity. Check full sequences before graph capture. Experiment 4's deferred fixed span cannot substitute for a stopping implementation.
 
+**M3 review Q3 · Decoder control.** Use GPU-owned token, position, valid length, counts and stop/error state with CPU scheduling and periodic polling as the baseline. Keep the eager CPU policy oracle. In M5, compare repeated single-step replay with a bounded CUDA Graph WHILE loop using the same device state and stop policy. Return control on termination, bucket boundary or step budget. Also test running to termination within a single full-capacity graph if supported. Measure host launches, synchronization, total time, time to publish updates and cancellation delay before selecting a default.
+
 ### Decision 4 · Kernel organization and hardware-aware dispatch
 
 Keep model code behind thin operation interfaces that support fused operations. Use cuBLAS and cuFFT for standard workloads and selectively specialize CUDA kernels for known dimensions such as the 64-element attention head. Test and benchmark implementations independently through the same operation interfaces.
