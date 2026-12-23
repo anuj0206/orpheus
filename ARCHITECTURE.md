@@ -60,6 +60,12 @@ One workspace handles one call at a time. A session must not store device pointe
 
 **Use precision per operation.** INT8 covers combined self QKV and the two MLP matrices in each of six decoder blocks. Retain FP32 accumulation and BF16 outputs for the packed projection path. Begin with the tested warp kernel for a single token. For prompt prefill, unpack one matrix at a time into reusable scratch and call cuBLAS. Compare prefill latency with a persistent BF16 copy before spending extra memory. Keep other operations at their validated reference precision. INT4 remains experimental.
 
+### Decision 1 · Tensor views
+
+Use non-owning `TensorView<T, Extents...>` with compile-time rank, fixed extents where known and `std::dynamic_extent` for variable dimensions. Keep shape and strides in elements. A move-only RAII `DeviceBuffer` owns its allocation. Views can also borrow external memory. The owner must keep storage alive until all queued GPU work using it completes. Operations accept views and write to explicit destinations. Views never free storage.
+
+Validate dynamic extents and the reachable address range when constructing a view. Slicing preserves strides. Reshape without a copy only when the layout permits it. For example, slicing a contiguous BF16 key cache from [12, 4096, 64] to [12, 512, 64] preserves the head stride of 262,144 elements. Attention must honor that stride and the logical length. Represent grouped INT8 weights and their FP32 scales together.
+
 **Bound memory.** At batch one the selected INT8 weights and scales occupy 38.29 MiB. BF16 self KV at 4,096 positions occupies 72 MiB. Cross KV at 1,500 positions occupies 26.37 MiB. These are partial costs. Track all other weights, buffers, temporary storage, library workspaces and peak device memory. Allocate outside the token loop. Start with contiguous device buffers and typed shape-checked views.
 
 **Separate capacity from work.** Reserve the full 4,096-token decoder capacity. Use causal attention over the valid prefix, with explicit masking when rounding up to a bucket. Cache per-layer cross KV for the current encoder output. A new audio window invalidates cross KV and all dependent decoder state. Re-prefill musical prompts. Bidirectional attention and window normalization make naive reuse unsafe.
