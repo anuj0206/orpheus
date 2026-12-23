@@ -1,6 +1,6 @@
 # Orpheus engine design
 
-Orpheus is the native inference engine. Aria-AMT is the upstream transcription model. This document records design decisions after [Experiments 1–6](README.md). The [native runtime](docs/development.md) and [prepared model format and GPU loader](docs/model-format.md) are implemented through M2. Inference is still planned.
+Orpheus is the native inference engine. Aria-AMT is the upstream transcription model. This document records design decisions after [Experiments 1–6](README.md). M3 includes the [native runtime](docs/development.md), [prepared model format and GPU loader](docs/model-format.md) and [decoder operations](docs/decoder-ops.md). The last link also tracks the open questions for M4. Decoder assembly is still planned.
 
 ## First release
 

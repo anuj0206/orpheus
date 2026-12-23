@@ -40,3 +40,5 @@ compute-sanitizer --tool memcheck --leak-check full --error-exitcode 1 .\build\n
 Keep native benchmarks under `benchmarks/native/`. Run a Release build outside the profiler on an idle GPU. Save stdout as JSON Lines with the git revision, power mode and driver version alongside the run. One row describes one workload and includes device, CUDA driver API and runtime versions, input size, warmup and sample counts, median and nearest-rank p95. Report GPU event timings separately from host wall time. Compare identical workloads and verify outputs outside the timed region.
 
 The initial benchmark times 16 MiB device fills, excluding setup, warmup and result download. It checks the entire output before reporting. This tests the measurement harness only. It provides no estimate of model throughput.
+
+Use [the M3 reference harness](decoder-ops.md) for individual CUDA operations. The default `ops` test uses synthetic inputs without any checkpoint. The optional `ops_reference` test and `orpheus-bench --ops` use the same per-operation comparisons against a saved PyTorch fixture.
