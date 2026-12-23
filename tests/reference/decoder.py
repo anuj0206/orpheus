@@ -15,11 +15,16 @@ from file1 import tr
 
 
 @torch.inference_mode()
-def capture(runner, name, limit, math_prefill):
-    base = Path("build/compiled") / name
-    info = json.loads(base.with_suffix(".json").read_text())
-    prompt = runner.tokenizer.encode([tuple(t) if isinstance(t, list) else t for t in info["prompt"]])
-    audio = load_file(base.with_suffix(".safetensors"), device="cuda")["encoder"]
+def capture(runner, name, limit, math_prefill, validation=False):
+    if validation:
+        window = load_file(f"build/m4-validation/{name}.safetensors", device="cuda")
+        prompt = window["prompt"].int().tolist()
+        audio = window["encoder"][None]
+    else:
+        base = Path("build/compiled") / name
+        info = json.loads(base.with_suffix(".json").read_text())
+        prompt = runner.tokenizer.encode([tuple(t) if isinstance(t, list) else t for t in info["prompt"]])
+        audio = load_file(base.with_suffix(".safetensors"), device="cuda")["encoder"]
     model = runner.model
     ids = torch.tensor([prompt], device="cuda")
     positions = torch.arange(4096, device="cuda")
@@ -54,14 +59,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=Path("build/m4"))
     parser.add_argument("--math-prefill", action="store_true")
+    parser.add_argument("--validation", action="store_true",
+                        help="trace validation clips with matched-count regressions versus Experiment 6")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(42)
     torch.backends.cuda.enable_cudnn_sdp(False)
     for mode in ("int8", "bf16"):
         runner, _ = variant(mode)
-        for name, limit in (("short-0", 256), ("long-1", 1024), ("silence-0", 64)):
-            trace = capture(runner, name, limit, args.math_prefill)
+        cases = [("short-0", 256), ("long-1", 1024), ("silence-0", 64)]
+        if args.validation:
+            selected = [1274, 534, 1159] if mode == "int8" else [534, 939]
+            cases = [(str(i), 4096) for i in selected]
+        for name, limit in cases:
+            trace = capture(runner, name, limit, args.math_prefill, args.validation)
             print(mode, name, len(trace["prompt"]), len(trace["ids"]),
                   trace["ids"][-5:].int().tolist(), flush=True)
             save_file(trace, args.out / f"{mode}-{name}.safetensors")

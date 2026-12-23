@@ -169,13 +169,14 @@ void check_errors(const json& error, double max_abs, double rmse) {
     require(error.at("max_abs") <= max_abs && error.at("rmse") <= rmse, "numerical regression");
 }
 
-bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json report) {
+bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json report, bool probe = false) {
     auto encoder = read<float>(file, "encoder", {1500, 768});
     const auto prompt = ids(file, "prompt"), choices = ids(file, "ids");
     const auto blocks = read<float>(file, "blocks", {6, prompt.size(), 768});
     const auto scores = read<BF>(file, "logits", {choices.size(), vocabulary});
     const bool silence = key == "silence-0";
-    const Stop stop = silence ? Stop::budget : key == "short-0" ? Stop::eos : Stop::window;
+    const Stop stop = probe ? (choices.back() == 1 ? Stop::eos : Stop::window)
+                            : silence ? Stop::budget : key == "short-0" ? Stop::eos : Stop::window;
     const auto expected = verify_policy(scores, choices, prompt, stop);
 
     Request r{encoder, prompt, int(choices.size())};
@@ -201,11 +202,13 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
         }
     }
     report["forced_differences"] = mismatches;
-    r.budget = silence ? 64 : key == "short-0" ? 256 : 1024;
+    r.budget = probe ? capacity : silence ? 64 : key == "short-0" ? 256 : 1024;
     const auto free = decoder.generate(r);
-    for (int poll : {4, 8}) {
-        r.poll = poll;
-        matching(free, decoder.generate(r));
+    if (!probe) {
+        for (int poll : {4, 8}) {
+            r.poll = poll;
+            matching(free, decoder.generate(r));
+        }
     }
     report["prompt"] = prompt.size();
     report["reference_steps"] = choices.size();
@@ -220,7 +223,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
     report["reference"] = expected;
     report["native"] = free.tokens;
     std::cout << report.dump() << std::endl;
-    require(free.stop == stop && free.steps == int(choices.size()), "unexpected free stop");
+    require(free.stop == stop, "unexpected free stop");
     require(free.complete + (stop == Stop::eos) == int(free.tokens.size()), "incomplete event");
     if (!exact) {
         const auto [a, b] = std::mismatch(expected.begin(), expected.end(),
@@ -230,7 +233,9 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
                     report.at("first_difference").at("native") == *b, "unexplained free divergence");
         }
     }
+    if (probe) return exact;
     // Regression checks for these fixed traces. Exact parity is a separate gate.
+    require(free.steps == int(choices.size()), "unexpected choice count");
     check_errors(report["blocks"][0], 0.025, 0.0015);
     for (const auto& layer : report["blocks"]) check_errors(layer, 0.25, 0.012);
     check_errors(report["first_logits"], 0.30, 0.03);
@@ -321,13 +326,36 @@ void measure(Decoder& decoder, SafeFile& file, const std::string& key, const jso
 
 int main(int argc, char** argv) try {
     const std::string_view action = argc > 1 ? argv[1] : "";
-    if (argc != 4 || (action != "--verify" && action != "--strict" && action != "--bench"))
-        throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench MODEL FIXTURE_DIR");
+    const bool windows = action == "--generate" || action == "--compare";
+    const bool suite = action == "--verify" || action == "--strict" || action == "--bench";
+    if (!(windows && argc >= 4) && !(suite && argc == 4))
+        throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench MODEL FIXTURE_DIR"
+                                    " or --generate|--compare MODEL WINDOW [WINDOW ...]");
     const bool bench = action == "--bench";
     bool exact = true;
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     const std::string mode = precision_name(model->precision());
     Decoder decoder(model);
+    if (windows) {
+        for (int i = 3; i < argc; ++i) {
+            const auto key = std::filesystem::path(argv[i]).stem().string();
+            SafeFile file(argv[i]);
+            if (action == "--compare") {
+                if (!verify(decoder, file, key, {{"case", key}, {"precision", mode}}, true))
+                    exact = false;
+                continue;
+            }
+            const auto encoder = read<float>(file, "encoder", {1500, 768});
+            const auto prompt = ids(file, "prompt");
+            const auto result = decoder.generate({encoder, prompt, capacity, 4});
+            const json output{{"window", key},
+                              {"precision", mode}, {"steps", result.steps}, {"stop", name(result.stop)},
+                              {"complete", result.complete}, {"tokens", result.tokens}};
+            std::cout << output.dump() << std::endl;
+            if (result.stop == Stop::nonfinite) return 1;
+        }
+        return exact ? 0 : 2;
+    }
     int driver{}, runtime{};
     check(cudaDriverGetVersion(&driver));
     check(cudaRuntimeGetVersion(&runtime));
