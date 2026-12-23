@@ -10,6 +10,7 @@ using namespace orpheus;
 namespace {
 void malformed(const std::string& header, std::size_t bytes) {
     const auto path = "bad-format.safetensors";
+    REQUIRE(!std::filesystem::exists(path));
     std::ofstream file(path, std::ios::binary);
     const std::uint64_t length = header.size();
     file.write(reinterpret_cast<const char*>(&length), 8);
@@ -77,12 +78,35 @@ void test_quantization() {
     expect_error<std::runtime_error>([&] { quantize(x, q, scales); });
     expect_error<std::runtime_error>([&] { bf16_bits(x[1]); });
 }
+
+void test_payload() {
+    Index index;
+    index.append("projection.scales", {DType::f32, {1}});
+    index.append("bf", {DType::bf16, {1}});
+    index.append("quant", {DType::i8, {1}});
+    std::array<std::byte, 7> bytes{};
+    // A positive unit scale, one BF16 zero and one INT8 zero.
+    bytes[2] = std::byte{0x80};
+    bytes[3] = std::byte{0x3f};
+    validate_payload(index, bytes);
+    expect_error<std::invalid_argument>([&] { validate_payload(index, {}); });
+    auto bad = bytes;
+    bad[3] = std::byte{0xbf}; // -1 scale
+    expect_error<std::runtime_error>([&] { validate_payload(index, bad); });
+    bad = bytes;
+    bad[4] = bad[5] = std::byte{0xff}; // BF16 NaN
+    expect_error<std::runtime_error>([&] { validate_payload(index, bad); });
+    bad = bytes;
+    bad[6] = std::byte{0x80}; // reserved -128
+    expect_error<std::runtime_error>([&] { validate_payload(index, bad); });
+}
 } // namespace
 
 int main() try {
     test_format();
     test_schema();
     test_quantization();
+    test_payload();
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

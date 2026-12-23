@@ -1,0 +1,14 @@
+{"benchmark":"load","gpu":"NVIDIA GeForce RTX 4050 Laptop GPU","driver_api":13000,"runtime":13000,"precision":"bf16","device_weight_bytes":368701440,"host_staging_bytes":368701440}
+{"phase":"first","header_ms":4.7072,"read_ms":1321.62,"validate_ms":221.995,"device_setup_ms":150.176,"upload_ms":39.8387,"total_ms":1748.63}
+{"phase":"warm","header_ms":0.9515,"read_ms":1056.23,"validate_ms":216.703,"device_setup_ms":1.8967,"upload_ms":86.8214,"total_ms":1408.07}
+{"phase":"warm","header_ms":2.8975,"read_ms":1306.5,"validate_ms":207.982,"device_setup_ms":1.8426,"upload_ms":73.6683,"total_ms":1624.32}
+{"phase":"warm","header_ms":2.7971,"read_ms":1325.33,"validate_ms":245.728,"device_setup_ms":1.5587,"upload_ms":61.378,"total_ms":1667.94}
+{"phase":"warm","header_ms":2.8239,"read_ms":1304.03,"validate_ms":193.32,"device_setup_ms":1.3798,"upload_ms":142.785,"total_ms":1676.11}
+{"phase":"warm","header_ms":2.947,"read_ms":1355.96,"validate_ms":233.459,"device_setup_ms":1.6542,"upload_ms":72.1338,"total_ms":1699.18}
+{"phase":"warm","header_ms":3.0553,"read_ms":1265.91,"validate_ms":242.878,"device_setup_ms":1.6604,"upload_ms":146.082,"total_ms":1693.95}
+{"phase":"warm","header_ms":3.0628,"read_ms":1253.75,"validate_ms":181.439,"device_setup_ms":1.3025,"upload_ms":151.972,"total_ms":1625.03}
+{"phase":"warm","header_ms":2.6862,"read_ms":1403.68,"validate_ms":211.73,"device_setup_ms":2.1253,"upload_ms":148.928,"total_ms":1801.14}
+{"phase":"warm","header_ms":2.6321,"read_ms":1308.49,"validate_ms":233.002,"device_setup_ms":2.3804,"upload_ms":231.136,"total_ms":1819.07}
+{"phase":"warm","header_ms":2.6993,"read_ms":1276.97,"validate_ms":235.481,"device_setup_ms":1.4818,"upload_ms":148.979,"total_ms":1703.75}
+{"phase":"warm","header_ms":2.6881,"read_ms":1492.05,"validate_ms":223.182,"device_setup_ms":2.4635,"upload_ms":54.2579,"total_ms":1806.91}
+{"warm_samples":11,"warm_p50_ms":1693.95,"warm_p95_ms":1819.07,"peak_process_working_set_bytes":493637632}

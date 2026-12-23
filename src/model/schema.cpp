@@ -1,5 +1,8 @@
 #include "model/schema.hpp"
 
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 
@@ -133,5 +136,39 @@ Precision validate_prepared(const Index& index) {
     }
     match(index, expected);
     return precision;
+}
+
+void validate_payload(const Index& index, std::span<const std::byte> bytes) {
+    if (bytes.size() != index.bytes) throw std::invalid_argument("incomplete model data");
+    for (const auto& [name, entry] : index.tensors) {
+        const auto size = entry.spec.bytes();
+        if (entry.offset > bytes.size() || size > bytes.size() - entry.offset)
+            throw std::runtime_error("truncated tensor " + name);
+        const auto region = bytes.subspan(entry.offset, size);
+        const auto scale = name.ends_with(".scales");
+        switch (entry.spec.type) {
+        case DType::f32:
+            for (std::size_t i = 0; i < size; i += 4) {
+                float x;
+                std::memcpy(&x, region.data() + i, sizeof(x));
+                if (!std::isfinite(x) || (scale && x <= 0))
+                    throw std::runtime_error("invalid float or scale in " + name);
+            }
+            break;
+        case DType::bf16:
+            for (std::size_t i = 0; i < size; i += 2) {
+                std::uint16_t bits;
+                std::memcpy(&bits, region.data() + i, sizeof(bits));
+                if ((bits & 0x7f80u) == 0x7f80u)
+                    throw std::runtime_error("nonfinite BF16 in " + name);
+            }
+            break;
+        case DType::i8:
+            for (auto value : region)
+                if (value == std::byte{0x80})
+                    throw std::runtime_error("INT8 value outside symmetric range in " + name);
+            break;
+        }
+    }
 }
 } // namespace orpheus

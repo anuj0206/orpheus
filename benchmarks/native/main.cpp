@@ -4,9 +4,20 @@
 #include <array>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
-int main() try {
+void benchmark_load(const char* path);
+
+int main(int argc, char** argv) try {
+    if (argc == 3 && std::string_view(argv[1]) == "--load") {
+        benchmark_load(argv[2]);
+        return 0;
+    }
+    if (argc != 1) {
+        std::cerr << "usage: orpheus-bench [--load MODEL]\n";
+        return 2;
+    }
     using orpheus::check;
     const auto gpu = orpheus::current_device();
     constexpr size_t bytes = 16 * 1024 * 1024;

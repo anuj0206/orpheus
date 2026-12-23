@@ -9,7 +9,7 @@ ctest --preset release
 .\build\native\release\orpheus-bench.exe
 ```
 
-Use `debug` in place of `release` for debugging. Each preset has a separate tree under `build/native`. Disable tests with `-DBUILD_TESTING=OFF` or benchmarks with `-DORPHEUS_BUILD_BENCHMARKS=OFF`. No checkpoint, Python interpreter or sibling project is required for these targets.
+Use `debug` in place of `release` for debugging. Each preset has a separate tree under `build/native`. Disable tests with `-DBUILD_TESTING=OFF` or benchmarks with `-DORPHEUS_BUILD_BENCHMARKS=OFF`. CMake looks for nlohmann_json 3.12 and otherwise downloads a hash-pinned archive on first configure. No checkpoint, Python interpreter or sibling project is required for the default tests. See [model preparation](model-format.md) to enable the full GPU weight tests.
 
 On the original development machine the toolkit and build tools live under the ignored `build/` directory. In an x64 developer PowerShell at the repository root, set these paths before the commands above. Keep this local toolchain when cleaning native builds.
 
@@ -22,7 +22,7 @@ $env:Path = "$(Resolve-Path build/tools/Scripts);$env:CUDA_PATH\bin;$env:CUDA_PA
 
 Keep internal headers under `src/`. Add each native test with `orpheus_test(name source label)` and return a nonzero status on failure, including in Release. Use `ctest --preset release -L gpu` for device tests. GPU tests share a CTest resource lock. The smoke test launches a CUDA impulse kernel, checks the squared norm with cuBLAS and verifies every output bin of a cuFFT real transform.
 
-The `cpu` label covers host-side tensor metadata. The GPU runtime test covers ownership, transfers, scratch alignment and reuse, events, and strided reads in a CUDA kernel. Run a separate memory check with NVIDIA Compute Sanitizer installed.
+The `cpu` label covers tensor metadata, model schemas, malformed files and quantization. The GPU runtime test covers ownership, transfers, scratch alignment and reuse, events, and strided reads in a CUDA kernel. Run a separate memory check with NVIDIA Compute Sanitizer installed.
 
 ```powershell
 compute-sanitizer --tool memcheck --leak-check full --error-exitcode 1 .\build\native\release\test_runtime.exe

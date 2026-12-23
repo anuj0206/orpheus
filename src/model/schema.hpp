@@ -19,5 +19,6 @@ Index source_schema();
 Index normalized_source(const Index& source);
 Index prepared_schema(Precision precision);
 Precision validate_prepared(const Index& index);
+void validate_payload(const Index& index, std::span<const std::byte> bytes);
 std::string scale_name(const std::string& weight);
 } // namespace orpheus

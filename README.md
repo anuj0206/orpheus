@@ -2,7 +2,7 @@
 
 Orpheus is a piano transcription project built around Aria-AMT. The first goal is a native C++20/CUDA engine that converts WAV recordings to MIDI. The longer-term goal is to show notes as a pianist plays and refine the transcription as more audio arrives.
 
-See [native build, tests and benchmarks](docs/development.md) to run the C++20/CUDA foundation. The six experiments below use a separate research environment on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
+Start with the [native build and tests](docs/development.md), then [convert, inspect and load the model](docs/model-format.md). The native engine currently supports weight preparation and GPU loading through M2. The six experiments below use a separate research environment on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
 
 [Experiment 1 results and reproduction](benchmarks/experiment1.md) cover upstream eager and compiled inference, saved reference tensors and the repeated pedal-token failure.
 
