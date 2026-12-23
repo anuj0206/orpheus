@@ -11,6 +11,12 @@ int main() try {
     std::vector<float> data(12 * 4096 * 64);
     Cache cache(data);
     auto prefix = cache.slice<1>(0, 512);
+    using ReadView = TensorView<const float, 12, std::dynamic_extent, 64>;
+    static_assert(std::is_convertible_v<Cache, ReadView>);
+    static_assert(!std::is_convertible_v<ReadView, Cache>);
+    static_assert(!std::is_convertible_v<Cache, TensorView<const float, 12, 512, 64>>);
+    ReadView borrowed = prefix;
+    REQUIRE(borrowed.data() == cache.data() && borrowed.stride(0) == 262144);
     static_assert(std::is_same_v<decltype(prefix), TensorView<float, 12, std::dynamic_extent, 64>>);
     REQUIRE(prefix.size() == 12 * 512 * 64);
     REQUIRE(prefix.stride(0) == 262144);

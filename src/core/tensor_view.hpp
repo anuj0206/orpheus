@@ -3,6 +3,7 @@
 #include "core/size.hpp"
 #include <array>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 namespace orpheus {
@@ -11,11 +12,20 @@ namespace orpheus {
 // All strides, offsets and extents count elements, never bytes.
 template<class T, std::size_t... Extents>
 class TensorView {
+    template<class, std::size_t...> friend class TensorView;
 public:
     static constexpr std::size_t rank = sizeof...(Extents);
     static_assert(rank > 0);
     using Shape = std::array<std::size_t, rank>;
     static constexpr Shape fixed{Extents...};
+
+    // Ops may borrow mutable views as read-only inputs and relax fixed axes.
+    // Never discard constness or assume a dynamic extent has a fixed value.
+    template<class U, std::size_t... Other>
+        requires (sizeof...(Other) == rank && std::is_convertible_v<U(*)[], T(*)[]> &&
+                  ((Extents == std::dynamic_extent || Extents == Other) && ...))
+    TensorView(const TensorView<U, Other...>& other) noexcept
+        : storage_(other.storage_), shape_(other.shape_), strides_(other.strides_), count_(other.count_) {}
 
     explicit TensorView(std::span<T> storage, Shape shape = fixed)
         : TensorView(storage, shape, dense_strides(shape)) {}

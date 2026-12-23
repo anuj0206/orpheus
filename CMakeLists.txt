@@ -34,9 +34,15 @@ target_link_libraries(orpheus-convert PRIVATE orpheus-format)
 add_executable(orpheus-inspect tools/inspect.cpp)
 target_link_libraries(orpheus-inspect PRIVATE orpheus-format)
 
-add_library(orpheus STATIC src/runtime/device.cpp src/model/model.cpp)
+add_library(orpheus STATIC
+    src/runtime/device.cpp
+    src/model/model.cpp
+    src/ops/linear.cpp
+    src/cuda/kernels/attention.cu
+    src/cuda/kernels/pointwise.cu
+    src/cuda/kernels/projection.cu)
 target_include_directories(orpheus PRIVATE src)
-target_link_libraries(orpheus PRIVATE CUDA::cudart orpheus-format)
+target_link_libraries(orpheus PRIVATE CUDA::cudart CUDA::cublas orpheus-format)
 
 function(orpheus_program target source)
     add_executable(${target} ${source})
@@ -63,6 +69,7 @@ if(BUILD_TESTING)
     orpheus_test(tensor tests/unit/tensor.cpp cpu)
     orpheus_test(format tests/unit/format.cpp cpu)
     orpheus_test(runtime tests/runtime.cu gpu)
+    orpheus_test(ops tests/ops.cpp gpu)
     target_link_libraries(test_smoke PRIVATE CUDA::cublas CUDA::cufft)
 
     orpheus_program(test_model tests/model.cpp)

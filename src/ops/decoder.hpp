@@ -1,0 +1,51 @@
+#pragma once
+
+#include "model/model.hpp"
+#include <cublas_v2.h>
+
+namespace orpheus::ops {
+using BF = __nv_bfloat16;
+template<class T> using Matrix = TensorView<T, std::dynamic_extent, std::dynamic_extent>;
+template<class T> using Cache = TensorView<T, 12, std::dynamic_extent, 64>;
+using Vector = TensorView<const float, 768>;
+
+// Device views, batch one. All calls enqueue work on the supplied stream.
+// Matrices are row-major. Unless specified, destinations must be disjoint.
+void embed(TensorView<const int, std::dynamic_extent> ids, std::size_t first_position,
+           TensorView<const float, 3419, 768> table, TensorView<const float, 4096, 768> positions,
+           Matrix<float> out, const Stream& stream);
+void residual(Matrix<const float> x, Matrix<const BF> update, Matrix<float> out,
+              const Stream& stream); // out may equal x
+void layer_norm(Matrix<const float> x, Vector weight, Vector bias, Matrix<float> out,
+                const Stream& stream);
+void gelu(Matrix<const BF> x, Matrix<BF> out, const Stream& stream); // in-place allowed
+void to_bf16(Matrix<const float> x, Matrix<BF> out, const Stream& stream);
+void unpack(Int8Projection projection, Matrix<BF> out, const Stream& stream);
+
+// Single-token projections use FP32 normalized inputs or BF16 GELU outputs.
+void gemv(Int8Projection projection, Matrix<const float> x, Matrix<BF> out, const Stream& stream);
+void gemv(Int8Projection projection, Matrix<const BF> x, Matrix<BF> out, const Stream& stream);
+
+// The stream and workspace must outlive this handle and its last operation.
+class Linear {
+public:
+    static constexpr std::size_t workspace_bytes = 4 * 1024 * 1024;
+    Linear(const Stream& stream, std::span<std::byte> workspace);
+    ~Linear();
+    Linear(const Linear&) = delete;
+    Linear& operator=(const Linear&) = delete;
+    // [tokens, in] times [out, in] transposed, including the 3419-row vocabulary head.
+    void project(Matrix<const BF> weights, Matrix<const BF> x, Matrix<BF> out) const;
+
+private:
+    cublasHandle_t handle_{};
+};
+
+// Cache views carry the physical head stride even on a subrange. Slice the
+// destination to the new positions for writes and the valid prefix for reads.
+void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> values,
+              const Stream& stream);
+enum class Attention { causal, cross };
+void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
+               Matrix<BF> out, const Stream& stream);
+} // namespace orpheus::ops
