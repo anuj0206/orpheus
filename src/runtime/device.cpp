@@ -19,4 +19,12 @@ cudaDeviceProp current_device() {
     check(cudaGetDeviceProperties(&props, id));
     return props;
 }
+
+DeviceProfile device_profile() {
+    DeviceProfile result{};
+    check(cudaGetDevice(&result.ordinal));
+    result.properties = current_device();
+    check(cudaMemGetInfo(&result.free_bytes, &result.total_bytes));
+    return result;
+}
 } // namespace orpheus

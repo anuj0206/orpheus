@@ -11,9 +11,29 @@ ctest --preset release
 
 Use `debug` in place of `release` for debugging. Each preset has a separate tree under `build/native`. Disable tests with `-DBUILD_TESTING=OFF` or benchmarks with `-DORPHEUS_BUILD_BENCHMARKS=OFF`. No checkpoint, Python interpreter or sibling project is required for these targets.
 
+On the original development machine the toolkit and build tools live under the ignored `build/` directory. In an x64 developer PowerShell at the repository root, set these paths before the commands above. Keep this local toolchain when cleaning native builds.
+
+```powershell
+$env:CUDA_PATH = (Resolve-Path build/cu134).Path
+$env:Path = "$(Resolve-Path build/tools/Scripts);$env:CUDA_PATH\bin;$env:CUDA_PATH\bin\x64;$env:CUDA_PATH\compute-sanitizer;$env:Path"
+```
+
 ## Test conventions
 
 Keep internal headers under `src/`. Add each native test with `orpheus_test(name source label)` and return a nonzero status on failure, including in Release. Use `ctest --preset release -L gpu` for device tests. GPU tests share a CTest resource lock. The smoke test launches a CUDA impulse kernel, checks the squared norm with cuBLAS and verifies every output bin of a cuFFT real transform.
+
+The `cpu` label covers host-side tensor metadata. The GPU runtime test covers ownership, transfers, scratch alignment and reuse, events, and strided reads in a CUDA kernel. Run a separate memory check with NVIDIA Compute Sanitizer installed.
+
+```powershell
+compute-sanitizer --tool memcheck --leak-check full --error-exitcode 1 .\build\native\release\test_runtime.exe
+```
+
+## Runtime contracts
+
+- Keep the same CUDA device current while using its resources. `device_profile()` samples available memory at query time.
+- A move-only `DeviceBuffer<T>` owns its allocation. Its spans and tensor views borrow the allocation and must never be dereferenced on the CPU. Keep both ends of a queued transfer alive and avoid modifying them until completion.
+- `TensorView` stores element strides. For example, `cache.slice<1>(0, 512)` on a contiguous [12, 4096, 64] tensor retains a head stride of 262144. Pass that stride and the logical length to the kernel. Reshaping a noncontiguous view fails.
+- Reserve typed regions in a fixed-size `ScratchArena` with byte alignment up to 256. Rewinding resets the cursor and preserves the high-water mark. Order reuse on the same stream or record an event after the last use and make the next stream wait on it. Rewinding itself provides no synchronization.
 
 ## Benchmark conventions
 

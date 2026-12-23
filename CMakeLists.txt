@@ -34,6 +34,8 @@ if(BUILD_TESTING)
     endfunction()
 
     orpheus_test(smoke tests/smoke.cu gpu)
+    orpheus_test(tensor tests/unit/tensor.cpp cpu)
+    orpheus_test(runtime tests/runtime.cu gpu)
     target_link_libraries(test_smoke PRIVATE CUDA::cublas CUDA::cufft)
 endif()
 
