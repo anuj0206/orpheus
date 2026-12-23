@@ -89,6 +89,8 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 **M3 review Q3 · Decoder control.** Use GPU-owned token, position, valid length, counts and stop/error state with CPU scheduling and periodic polling as the baseline. Keep the eager CPU policy oracle. In M5, compare repeated single-step replay with a bounded CUDA Graph WHILE loop using the same device state and stop policy. Return control on termination, bucket boundary or step budget. Also test running to termination within a single full-capacity graph if supported. Measure host launches, synchronization, total time, time to publish updates and cancellation delay before selecting a default.
 
+**M3 review Q4 · Attention specialization.** Use the existing attention kernel for prefill and single-token decode throughout M4. In M5, develop separate CUDA implementations for the two workloads. Retain the M3 kernel as a correctness reference. Profile integrated prefill and decode separately, starting with tiled cross-attention prefill if it remains the largest cost.
+
 ### Decision 4 · Kernel organization and hardware-aware dispatch
 
 Keep model code behind thin operation interfaces that support fused operations. Use cuBLAS and cuFFT for standard workloads and selectively specialize CUDA kernels for known dimensions such as the 64-element attention head. Test and benchmark implementations independently through the same operation interfaces.
