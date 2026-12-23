@@ -12,6 +12,8 @@ Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT o
 
 [Experiment 5](benchmarks/experiment5.md) measures hardware counters, CUDA GEMV alternatives and the effect of BF16 weight storage on transcription.
 
+[Experiment 6](benchmarks/experiment6.md) compares stock, BF16, INT8 and packed INT4 decoder projections on complete files and 12 MIDI-aligned excerpts.
+
 ## Reproduce from the repository root
 
 The local run reused the sibling neural-audio-inference-engine Python environment with CUDA PyTorch, torchaudio and safetensors. Use matching PyTorch and torchaudio 2.8 builds. Only use trusted upstream code.
