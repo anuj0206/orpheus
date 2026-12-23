@@ -1,0 +1,124 @@
+{
+  "parameters": 38928384,
+  "torch": "2.5.0+cu124",
+  "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "clips": {
+    "short": {
+      "stock": {
+        "notes": 16,
+        "tokens": 85,
+        "sha256": "aac1f7758b71d0bcafaab6d89bf22301a9ffaf7deaaf6ba652684f437adffe2f",
+        "seconds": [
+          0.32661508599994704,
+          0.3306188970000221,
+          0.33657999299975927,
+          0.3250029190003261
+        ],
+        "median_s": 0.3286169914999846
+      },
+      "bf16": {
+        "notes": 16,
+        "tokens": 85,
+        "sha256": "aac1f7758b71d0bcafaab6d89bf22301a9ffaf7deaaf6ba652684f437adffe2f",
+        "seconds": [
+          0.3073424119993433,
+          0.28107090500088816,
+          0.29593347500122036,
+          0.30038129199965624
+        ],
+        "median_s": 0.2981573835004383
+      },
+      "events": {
+        "on": {
+          "count_mismatch": {},
+          "pairs": 16,
+          "timing_ms": {
+            "0": 16
+          },
+          "velocity": {
+            "0": 16
+          }
+        },
+        "off": {
+          "count_mismatch": {},
+          "pairs": 16,
+          "timing_ms": {
+            "0": 16
+          },
+          "velocity": {
+            "0": 16
+          }
+        },
+        "pedal": {
+          "count_mismatch": {},
+          "pairs": 2,
+          "timing_ms": {
+            "0": 2
+          },
+          "velocity": {
+            "0": 2
+          }
+        }
+      }
+    },
+    "long": {
+      "stock": {
+        "notes": 371,
+        "tokens": 1890,
+        "sha256": "d47fb9eee9c1ba256ecbb5ffa7ca99d39555734175e76d13073d81b8e3c13521",
+        "seconds": [
+          6.9002243890008685,
+          6.897135094999612,
+          6.800465206999434,
+          6.703075020001052
+        ],
+        "median_s": 6.848800150999523
+      },
+      "bf16": {
+        "notes": 371,
+        "tokens": 1890,
+        "sha256": "faf1940504258ce7db223c690af03a621c83559c128e79d143a2d42ed78ef216",
+        "seconds": [
+          5.911075197000173,
+          6.300598469999386,
+          5.859118536000096,
+          5.7954168079995725
+        ],
+        "median_s": 5.885096866500135
+      },
+      "events": {
+        "on": {
+          "count_mismatch": {},
+          "pairs": 371,
+          "timing_ms": {
+            "0": 371
+          },
+          "velocity": {
+            "0": 371
+          }
+        },
+        "off": {
+          "count_mismatch": {},
+          "pairs": 371,
+          "timing_ms": {
+            "0": 370,
+            "10": 1
+          },
+          "velocity": {
+            "0": 371
+          }
+        },
+        "pedal": {
+          "count_mismatch": {},
+          "pairs": 17,
+          "timing_ms": {
+            "0": 17
+          },
+          "velocity": {
+            "0": 17
+          }
+        }
+      }
+    }
+  }
+}

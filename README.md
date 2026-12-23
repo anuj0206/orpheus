@@ -10,6 +10,8 @@ Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT o
 
 [Experiment 4](benchmarks/experiment4.md) profiles compiled decoder kernels, host synchronization and cache capacity on the RTX 4050.
 
+[Experiment 5](benchmarks/experiment5.md) measures hardware counters, CUDA GEMV alternatives and the effect of BF16 weight storage on transcription.
+
 ## Reproduce from the repository root
 
 The local run reused the sibling neural-audio-inference-engine Python environment with CUDA PyTorch, torchaudio and safetensors. Use matching PyTorch and torchaudio 2.8 builds. Only use trusted upstream code.
