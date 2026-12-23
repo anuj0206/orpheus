@@ -13,7 +13,7 @@ using Vector = TensorView<const float, 768>;
 // Matrices are row-major. Unless specified, destinations must be disjoint.
 void embed(TensorView<const int, std::dynamic_extent> ids, std::size_t first_position,
            TensorView<const float, 3419, 768> table, TensorView<const float, 4096, 768> positions,
-           Matrix<float> out, const Stream& stream);
+           Matrix<float> out, const Stream& stream, const int* device_position = nullptr);
 void residual(Matrix<const float> x, Matrix<const BF> update, Matrix<float> out,
               const Stream& stream); // out may equal x
 void layer_norm(Matrix<const float> x, Vector weight, Vector bias, Matrix<float> out,
@@ -43,9 +43,11 @@ private:
 
 // Cache views carry the physical head stride even on a subrange. Slice the
 // destination to the new positions for writes and the valid prefix for reads.
+// For a single queued decode step, pass full token/cache views and a device
+// position instead. Negative means stopped and suppresses persistent writes.
 void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> values,
-              const Stream& stream);
+              const Stream& stream, const int* device_position = nullptr);
 enum class Attention { causal, cross };
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
-               Matrix<BF> out, const Stream& stream);
+               Matrix<BF> out, const Stream& stream, const int* device_position = nullptr);
 } // namespace orpheus::ops

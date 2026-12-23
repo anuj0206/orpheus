@@ -23,10 +23,12 @@ void validate_cache(Cache<T> x) {
 }
 
 __global__ void store_kernel(const BF* k, int kr, const BF* v, int vr,
-                             BF* keys, int kh, BF* values, int vh) {
+                             BF* keys, int kh, BF* values, int vh, const int* position, int capacity) {
     const int row = blockIdx.x;
+    const int dst = position ? *position : row;
+    if (dst < 0 || dst >= capacity) return;
     for (int c = threadIdx.x; c < heads * width; c += threads) {
-        const int head = c / width, offset = row * width + c % width;
+        const int head = c / width, offset = dst * width + c % width;
         keys[head * kh + offset] = k[row * kr + c];
         values[head * vh + offset] = v[row * vr + c];
     }
@@ -52,10 +54,19 @@ __device__ float reduce(float val, float* scratch) {
 // One block per (query, head). Only one score row lives in shared memory.
 // The causal query rows are the suffix of the valid prefix, including self.
 __global__ void attention_kernel(const BF* q, int qr, const BF* keys, int kh,
-                                 const BF* values, int vh, BF* out, int valid, bool causal) {
+                                 const BF* values, int vh, BF* out, int valid, bool causal,
+                                 const int* position) {
     extern __shared__ float scores[];
     __shared__ float partial[threads];
     const int row = blockIdx.x, head = blockIdx.y, t = threadIdx.x;
+    if (position) {
+        const int pos = *position;
+        if (pos < 0 || pos >= valid) {
+            if (t < width) out[head * width + t] = 0.f;
+            return;
+        }
+        valid = pos + 1;
+    }
     const int length = causal ? valid - int(gridDim.x) + row + 1 : valid;
     q += row * qr + head * width;
     keys += head * kh;
@@ -96,34 +107,36 @@ __global__ void attention_kernel(const BF* q, int qr, const BF* keys, int kh,
 } // namespace
 
 void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> values,
-              const Stream& stream) {
+              const Stream& stream, const int* position) {
     validate_rows(k);
     validate_rows(v);
     validate_cache(keys);
     validate_cache(values);
-    detail::require(k.extent(0) == v.extent(0) && k.extent(0) == keys.extent(1) &&
-                    k.extent(0) == values.extent(1) && keys.data() != values.data(),
+    detail::require(k.extent(0) == v.extent(0) && k.extent(0) == (position ? 1 : keys.extent(1)) &&
+                    keys.extent(1) == values.extent(1) && keys.data() != values.data(),
                     "KV writes require matching, distinct cache slices");
     store_kernel<<<int(k.extent(0)), threads, 0, stream.get()>>>(
         k.data(), int(k.stride(0)), v.data(), int(v.stride(0)),
-        keys.data(), int(keys.stride(0)), values.data(), int(values.stride(0)));
+        keys.data(), int(keys.stride(0)), values.data(), int(values.stride(0)),
+        position, int(keys.extent(1)));
     check(cudaGetLastError());
 }
 
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
-               Matrix<BF> out, const Stream& stream) {
+               Matrix<BF> out, const Stream& stream, const int* position) {
     validate_rows(q);
     validate_cache(keys);
     validate_cache(values);
     detail::dense(out);
     const auto count = keys.extent(1);
     const bool causal = kind == Attention::causal;
-    detail::require(count == values.extent(1) && (!causal || q.extent(0) <= count) &&
+    detail::require((!position || (causal && q.extent(0) == 1)) &&
+                    count == values.extent(1) && (!causal || q.extent(0) <= count) &&
                     out.extent(0) == q.extent(0) && out.extent(1) == heads * width,
                     "invalid attention lengths or output shape");
     attention_kernel<<<dim3(unsigned(q.extent(0)), heads), threads, count * sizeof(float), stream.get()>>>(
         q.data(), int(q.stride(0)), keys.data(), int(keys.stride(0)),
-        values.data(), int(values.stride(0)), out.data(), int(count), causal);
+        values.data(), int(values.stride(0)), out.data(), int(count), causal, position);
     check(cudaGetLastError());
 }
 } // namespace orpheus::ops

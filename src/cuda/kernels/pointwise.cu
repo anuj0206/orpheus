@@ -5,8 +5,16 @@ namespace {
 constexpr int threads = 256;
 
 __global__ void embedding_kernel(const int* ids, int first, const float* table,
-                                 const float* positions, float* out) {
-    const int row = blockIdx.x, id = ids[row];
+                                 const float* positions, float* out, const int* position) {
+    const int row = blockIdx.x;
+    if (position) {
+        first = *position;
+        if (first < 0 || first >= 4096) {
+            for (int c = threadIdx.x; c < 768; c += threads) out[c] = 0.f;
+            return;
+        }
+    }
+    const int id = ids[position ? first : row];
     for (int c = threadIdx.x; c < 768; c += threads) {
         // Preserve an invalid device token as a detectable error without an
         // out-of-bounds read or a host round trip.
@@ -75,13 +83,14 @@ int blocks(std::size_t n) { return static_cast<int>((n + threads - 1) / threads)
 
 void embed(TensorView<const int, std::dynamic_extent> ids, std::size_t first,
            TensorView<const float, 3419, 768> table, TensorView<const float, 4096, 768> positions,
-           Matrix<float> out, const Stream& stream) {
+           Matrix<float> out, const Stream& stream, const int* position) {
     detail::dense(out);
     detail::require(ids.contiguous() && table.contiguous() && positions.contiguous() &&
-        ids.size() == out.extent(0) && first <= 4096 - ids.size() && out.extent(1) == 768,
+        ids.size() && ids.size() <= 4096 && first <= 4096 - ids.size() && out.extent(1) == 768 &&
+        (position ? ids.size() == 4096 && out.extent(0) == 1 : ids.size() == out.extent(0)),
         "invalid embedding layout or position range");
-    embedding_kernel<<<int(ids.size()), threads, 0, stream.get()>>>(
-        ids.data(), int(first), table.data(), positions.data(), out.data());
+    embedding_kernel<<<int(out.extent(0)), threads, 0, stream.get()>>>(
+        ids.data(), int(first), table.data(), positions.data(), out.data(), position);
     check(cudaGetLastError());
 }
 

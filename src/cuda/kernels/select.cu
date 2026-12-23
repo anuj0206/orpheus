@@ -1,0 +1,89 @@
+#include "inference/policy.hpp"
+#include "ops/validate.hpp"
+
+namespace orpheus::inference {
+namespace {
+constexpr int threads = 256;
+
+__global__ void select_kernel(const ops::BF* scores, State* state, int* ids, const int* forced) {
+    if (state->stop != Stop::running) return;
+    __shared__ float values[vocabulary];
+    __shared__ int top[threads];
+    __shared__ float sums[threads];
+    const int t = threadIdx.x;
+    int best = t;
+    bool bad = false;
+    for (int i = t; i < vocabulary; i += threads) {
+        float x = float(scores[i]);
+        if (i == 389) x = float(__float2bfloat16_rn(x * 1.05f));
+        values[i] = x;
+        bad |= !isfinite(x);
+        if (x > values[best]) best = i;
+    }
+    if (__syncthreads_or(bad)) {
+        if (!t) {
+            state->last = -1;
+            state->position = -1;
+            state->stop = Stop::nonfinite;
+        }
+        return;
+    }
+    top[t] = best;
+    __syncthreads();
+    for (int delta = threads / 2; delta; delta /= 2) {
+        if (t < delta) {
+            const int other = top[t + delta];
+            if (values[other] > values[best] ||
+                (values[other] == values[best] && other < best)) best = other;
+            top[t] = best;
+        }
+        __syncthreads();
+    }
+    best = top[0];
+    const float peak = values[best];
+    __syncthreads();
+    float total = 0;
+    for (int i = t; i < vocabulary; i += threads) {
+        values[i] = expf(values[i] - peak);
+        total += values[i];
+    }
+    sums[t] = total;
+    __syncthreads();
+    for (int delta = threads / 2; delta; delta /= 2) {
+        if (t < delta) sums[t] += sums[t + delta];
+        __syncthreads();
+    }
+    if (t) return;
+    float sum = 0, weighted = 0;
+    for (int i = max(0, best - 2); i <= min(vocabulary - 1, best + 2); ++i) {
+        if (i != best && i < 392) continue;
+        const float p = values[i] / sums[0];
+        sum += p;
+        weighted += p * i;
+    }
+    const int choice = __float2int_rn(weighted / (sum + 1e-9f));
+    const int token = forced ? forced[state->steps] : choice;
+    state->last = token;
+    ++state->steps;
+    if (token >= boundary) {
+        state->length = max(state->prompt, state->length - 1);
+        state->stop = Stop::window;
+    } else {
+        ids[state->length++] = token;
+        if (token == 1) state->stop = Stop::eos;
+        else if (state->length == sequence_limit) state->stop = Stop::context;
+        else if (state->steps >= state->budget) state->stop = Stop::budget;
+    }
+    state->position = state->stop == Stop::running ? state->length - 1 : -1;
+}
+} // namespace
+
+void select(ops::Matrix<const ops::BF> scores, State* state, int* sequence,
+            const Stream& stream, const int* forced) {
+    ops::detail::dense(scores);
+    ops::detail::require(scores.size() == vocabulary && scores.extent(0) == 1 &&
+                         state && sequence, "invalid selection input");
+    select_kernel<<<1, threads, 0, stream.get()>>>(scores.data(), state, sequence, forced);
+    check(cudaGetLastError());
+}
+} // namespace orpheus::inference

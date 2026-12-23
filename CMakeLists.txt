@@ -38,6 +38,8 @@ add_library(orpheus STATIC
     src/runtime/device.cpp
     src/model/model.cpp
     src/ops/linear.cpp
+    src/inference/policy.cpp
+    src/cuda/kernels/select.cu
     src/cuda/kernels/attention.cu
     src/cuda/kernels/pointwise.cu
     src/cuda/kernels/projection.cu)
@@ -76,6 +78,7 @@ if(BUILD_TESTING)
     orpheus_test(format tests/unit/format.cpp cpu)
     orpheus_test(runtime tests/runtime.cu gpu)
     orpheus_test(ops tests/ops.cpp gpu)
+    orpheus_test(policy tests/policy.cpp gpu)
     target_link_libraries(test_ops PRIVATE orpheus-op-checks)
     target_link_libraries(test_smoke PRIVATE CUDA::cublas CUDA::cufft)
 
