@@ -56,8 +56,6 @@ One workspace handles one call at a time. A session must not store device pointe
 
 ## Compute decisions
 
-**Load once.** Validate all 168 FP32 checkpoint entries, normalize the optional `_orig_mod.` prefix with collision checks, and map by name. Combine self-attention Q, K and V in that order. Pack rows in groups of 128 with one FP32 scale per group, symmetric range −127 to 127 and round-to-nearest-even. Match Experiment 6's scale floor. The original safetensors file remains the distribution input. Defer a separate packed file format until startup time is measured.
-
 **Use precision per operation.** INT8 covers combined self QKV and the two MLP matrices in each of six decoder blocks. Retain FP32 accumulation and BF16 outputs for the packed projection path. Begin with the tested warp kernel for a single token. For prompt prefill, unpack one matrix at a time into reusable scratch and call cuBLAS. Compare prefill latency with a persistent BF16 copy before spending extra memory. Keep other operations at their validated reference precision. INT4 remains experimental.
 
 ### Decision 1 · Tensor views
@@ -97,13 +95,21 @@ Resolve the kernel plan before sizing scratch storage and capturing graphs. Chec
 
 **Stretch goal.** Once multiple validated implementations exist, optionally benchmark a small candidate list per operation on the user's GPU. Cache results by device, driver, engine build, model, precision and workload. The first release requires no tuning run or generic kernel registry.
 
+### Decision 5 · Prepared Safetensors
+
+**Convert once.** A standalone converter reads the original Aria checkpoint, validates all 168 FP32 entries and normalizes the optional `_orig_mod.` prefix with collision checks. Combine self-attention Q, K and V in that order. For the 18 selected projections, write row-major INT8 values and separate FP32 scales, one per group of 128 weights along each row. Use symmetric range −127 to 127, round-to-nearest-even and Experiment 6's scale floor. Include the remaining model tensors at their validated precisions. Generate the BF16 comparison artifact from the original weights to preserve an independent reference.
+
+**Load directly.** The initial runtime accepts a complete prepared Safetensors file. Validate the schema version, architecture, precision, layout, quantization metadata, tensor names, shapes, types and byte ranges before upload. An upstream checkpoint should produce a clear conversion instruction. Loading a prepared model requires neither the source checkpoint nor startup quantization. Keep the on-disk layout hardware independent.
+
+**Measure startup.** Report one-time conversion separately from cold and warm time to ready, including file reads, validation and GPU upload. Consider automatic conversion and cache management later if startup measurements or user experience justify supporting the original checkpoint directly.
+
 ### Audio frontend
 
 Use cuFFT for the 2048- and 800-point transforms with 160-sample hops. Match centered padding, final-frame exclusion, mel filters and shared log normalization. Validate 512 × 3000 features and 1500 × 768 encoder output before tuning. Prefer library GEMMs until profiles identify a reason to specialize.
 
 ## Build order and acceptance tests
 
-1. **Windows toolchain and model loading.** Prove an x64 build can launch a CUDA kernel and link cuBLAS and cuFFT. The sibling engine's local CUDA tree contains nvcc and cudart but lacks those import libraries. Select a compatible full toolkit and MSVC pair. Adapt its safetensors reader and stream, buffer and event wrappers with local tests. No sibling paths or unsupported compiler flags in the build. Check malformed headers, shapes, packing bytes, scales and device round trips.
+1. **Windows toolchain, conversion and model loading.** Prove an x64 build can launch a CUDA kernel and link cuBLAS and cuFFT. The sibling engine's local CUDA tree contains nvcc and cudart but lacks those import libraries. Select a compatible full toolkit and MSVC pair. Adapt its safetensors reader and stream, buffer and event wrappers with local tests. No sibling paths or unsupported compiler flags in the build. Compare converted bytes and scales against Experiment 6. Test malformed files, incompatible schemas, loading without the source checkpoint and device round trips.
 2. **Decoder from saved embeddings.** Use Experiment 1's short-0 and long-1 fixtures with one- and 439-token prompts. The stored encoder output is FP32 and first logits are BF16. Generate matching INT8 and BF16 reference traces before comparing native results. Verify one block, six blocks, prefill, forced next logits, cache reset and free generation. Report the first divergent token, logit error and top-two margin. Test silence, boundary removal, NaNs and the final cache slot.
 3. **Audio to embeddings.** Compare silence, edge impulses and real music at the PCM, mel, convolution and encoder boundaries. Verify the complete WAV-to-events path with the same decoder tests.
 4. **File to MIDI.** Test overlapping windows, held keys, repeated pitches, pedal, empty input and EOF. Read exported MIDI back in the Python test harness. Re-run the twelve labeled excerpts. Compare warm, cold, device and end-to-end times against a platform-matched baseline. Treat the 5.43 s WSL result as a reference. The 10× goal means 4.5 s on 45 s of audio.
