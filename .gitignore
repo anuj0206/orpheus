@@ -1,0 +1,7 @@
+upstream/
+*.safetensors
+build/
+__pycache__/
+*.obj
+*.exe
+.venv/

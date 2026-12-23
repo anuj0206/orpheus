@@ -1,0 +1,26 @@
+# Music inference
+
+Setup and feasibility benchmarks for delayed piano transcription with Aria-AMT on an RTX 4050 Laptop GPU. Engine design is pending.
+
+## Reproduce from the repository root
+
+The local run reused the sibling neural-audio-inference-engine Python environment with CUDA PyTorch, torchaudio and safetensors. Use matching PyTorch and torchaudio 2.8 builds. Only use trusted upstream code.
+
+~~~powershell
+git clone https://github.com/EleutherAI/aria-amt.git upstream
+git -C upstream checkout a1ab73fc901d1759ec3bc173c146b3c6a3040261
+curl.exe -fLsS https://huggingface.co/datasets/loubb/aria-midi/resolve/main/piano-medium-double-1.0.safetensors -o piano.safetensors
+../neural-audio-inference-engine/.mimi/Scripts/python.exe benchmarks/probe.py --cutoffs 1040 1100 1150 1200 1300 2000 4000
+~~~
+
+Optional local compatibility check via benchmarks/build.cmd requires VS 2026 Build Tools and the sibling checkout with its CMake-fetched nlohmann JSON headers. It checks the 168-entry index and reads four tensors using that project's C++ reader.
+
+## Reading the measurements
+
+The probe takes a 16-bit PCM WAV prefix, resamples it to 16 kHz and places it after 10 seconds of silence in a 30-second window. It recreates the two mel branches and uses upstream model.py with greedy full-prefix decoding, without KV caching or the official transcription pipeline. Notes are [milliseconds from recording start, MIDI pitch, velocity]. Compute time includes mel features, encoder and decoding, excluding file input, resampling and padding. First run is cold. Single observations only.
+
+- benchmarks/smoke.jsonl records the original unguarded run. The 2 s prefix produced spurious notes at 7.02 s.
+- benchmarks/sweep.jsonl stops at the first timestamp at or beyond the cutoff, EOS or 512 tokens. This heuristic may miss events. The 1.2 s run still reached the cap in 8.89 s.
+- On upstream maestro.wav the 1.15 s prefix matched the first two pitches and timestamps of the 4 s prefix. The 1.10 s prefix returned neither. These are model comparisons on one opening, without aligned ground truth. They establish neither accuracy nor live latency.
+
+Before choosing an architecture, compare multiple excerpts against aligned MIDI and official offline outputs, measure repeated warm timings and token-limit frequency, and separate time waiting for evidence from processing delay.
