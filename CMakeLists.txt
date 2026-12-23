@@ -13,6 +13,25 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CUDA_EXTENSIONS OFF)
 set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
 
+find_package(nlohmann_json 3.12 QUIET)
+if(NOT nlohmann_json_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(json
+        URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
+        URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187)
+    FetchContent_MakeAvailable(json)
+endif()
+
+add_library(orpheus-format STATIC
+    src/model/safetensors.cpp
+    src/model/schema.cpp
+    src/model/convert.cpp)
+target_include_directories(orpheus-format PUBLIC src)
+target_link_libraries(orpheus-format PRIVATE nlohmann_json::nlohmann_json)
+
+add_executable(orpheus-convert tools/convert.cpp)
+target_link_libraries(orpheus-convert PRIVATE orpheus-format)
+
 add_library(orpheus STATIC src/runtime/device.cpp)
 target_include_directories(orpheus PRIVATE src)
 target_link_libraries(orpheus PRIVATE CUDA::cudart)
@@ -25,7 +44,12 @@ endfunction()
 
 if(BUILD_TESTING)
     function(orpheus_test name source label)
-        orpheus_program(test_${name} ${source})
+        if(label STREQUAL "cpu")
+            add_executable(test_${name} ${source})
+            target_link_libraries(test_${name} PRIVATE orpheus-format)
+        else()
+            orpheus_program(test_${name} ${source})
+        endif()
         add_test(NAME ${name} COMMAND test_${name})
         set_tests_properties(${name} PROPERTIES LABELS ${label} TIMEOUT 60)
         if(label STREQUAL "gpu")
@@ -35,6 +59,7 @@ if(BUILD_TESTING)
 
     orpheus_test(smoke tests/smoke.cu gpu)
     orpheus_test(tensor tests/unit/tensor.cpp cpu)
+    orpheus_test(format tests/unit/format.cpp cpu)
     orpheus_test(runtime tests/runtime.cu gpu)
     target_link_libraries(test_smoke PRIVATE CUDA::cublas CUDA::cufft)
 endif()

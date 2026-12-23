@@ -8,8 +8,6 @@ from statistics import median
 import torch
 from safetensors.torch import load_file
 
-from profile4 import Runner, fixture, tr
-
 ROOT = Path("build/experiment5")
 N = 32
 MODES = {0:"sgemv", 1:"cublas_bf16", 32:"warp_float",
@@ -17,6 +15,8 @@ MODES = {0:"sgemv", 1:"cublas_bf16", 32:"warp_float",
 
 
 def inputs():
+    from profile4 import Runner, fixture, tr
+
     runner = Runner()
     block = runner.model.decoder.blocks[0]
     result = {}
