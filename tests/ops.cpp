@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "../benchmarks/native/ops.hpp"
 #include "core/scratch_arena.hpp"
 #include "ops/decoder.hpp"
 
@@ -122,7 +123,12 @@ void cache(const Stream& s) {
 }
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+    if (argc == 4) {
+        run_ops(argv[1], argv[2], argv[3], false);
+        return 0;
+    }
+    REQUIRE(argc == 1);
     Stream stream;
     pointwise(stream);
     projection(stream);

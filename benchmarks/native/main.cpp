@@ -1,4 +1,5 @@
 #include "core/device_buffer.hpp"
+#include "ops.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,12 +11,16 @@
 void benchmark_load(const char* path);
 
 int main(int argc, char** argv) try {
+    if (argc == 5 && std::string_view(argv[1]) == "--ops") {
+        run_ops(argv[2], argv[3], argv[4], true);
+        return 0;
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--load") {
         benchmark_load(argv[2]);
         return 0;
     }
     if (argc != 1) {
-        std::cerr << "usage: orpheus-bench [--load MODEL]\n";
+        std::cerr << "usage: orpheus-bench [--load MODEL | --ops INT8 BF16 FIXTURE]\n";
         return 2;
     }
     using orpheus::check;
