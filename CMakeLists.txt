@@ -55,6 +55,8 @@ endfunction()
 
 if(BUILD_TESTING OR ORPHEUS_BUILD_BENCHMARKS)
     orpheus_program(orpheus-decoder benchmarks/native/decoder.cpp)
+    orpheus_program(orpheus-graphs benchmarks/native/graphs.cpp)
+    target_link_libraries(orpheus-graphs PRIVATE nlohmann_json::nlohmann_json)
     target_link_libraries(orpheus-decoder PRIVATE nlohmann_json::nlohmann_json)
     option(ORPHEUS_PROFILE_DECODER "Enable warmed Nsight capture in orpheus-decoder" OFF)
     if(ORPHEUS_PROFILE_DECODER)
@@ -108,7 +110,9 @@ if(BUILD_TESTING)
             if(ORPHEUS_DECODER_FIXTURES)
                 add_test(NAME decoder_${mode} COMMAND orpheus-decoder --verify
                          "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
-                set_tests_properties(decoder_${mode} PROPERTIES LABELS "gpu;reference"
+                add_test(NAME graphs_${mode} COMMAND orpheus-graphs --verify
+                         "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
+                set_tests_properties(decoder_${mode} graphs_${mode} PROPERTIES LABELS "gpu;reference"
                                      RESOURCE_LOCK gpu TIMEOUT 300)
             endif()
             add_test(NAME model_${mode} COMMAND test_model "${${path_var}}" ${mode})

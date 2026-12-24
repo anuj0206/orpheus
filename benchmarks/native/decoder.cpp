@@ -1,4 +1,4 @@
-#include "inference/decoder.hpp"
+#include "decoder_fixture.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>
@@ -18,31 +18,10 @@ using ops::BF;
 using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
-void require(bool pass, const char* message) {
-    if (!pass) throw std::runtime_error(message);
-}
-
-template<class T>
-std::vector<T> read(SafeFile& file, const char* key, std::vector<std::size_t> shape) {
-    const auto& entry = file.index().tensors.at(key);
-    const auto type = std::is_same_v<T, float> ? DType::f32 : DType::bf16;
-    require(entry.spec == TensorSpec{type, shape}, "invalid reference tensor");
-    std::vector<T> data(entry.spec.bytes() / sizeof(T));
-    file.read(entry.offset, std::as_writable_bytes(std::span(data)));
-    return data;
-}
-
-std::vector<int> ids(SafeFile& file, const char* key) {
-    const auto n = file.index().tensors.at(key).spec.shape.at(0);
-    require(n <= capacity, "reference sequence too long");
-    const auto data = read<float>(file, key, {n});
-    std::vector<int> result;
-    for (float x : data) {
-        require(x >= 0 && x < vocabulary && std::trunc(x) == x, "invalid reference ID");
-        result.push_back(int(x));
-    }
-    return result;
-}
+using fixture::ids;
+using fixture::read;
+using fixture::require;
+using fixture::matching;
 
 template<class T>
 json errors(std::span<const T> expected, std::span<const T> actual) {
@@ -108,11 +87,6 @@ std::vector<int> verify_policy(std::span<const BF> scores, const std::vector<int
     require(host == expected && cpu.stop == stop && states.back().stop == stop &&
             states.back().length == cpu.length, "GPU stopping mismatch");
     return {host.begin() + prompt.size(), host.begin() + cpu.length};
-}
-
-void matching(const Result& a, const Result& b) {
-    require(a.tokens == b.tokens && a.steps == b.steps && a.last == b.last &&
-            a.complete == b.complete && a.stop == b.stop, "unstable free generation");
 }
 
 // Match by event kind, pitch (or pedal direction), and ordinal within
@@ -466,7 +440,7 @@ int main(int argc, char** argv) try {
                           std::string_view(argv[4]) != "8"))
             throw std::invalid_argument("usage: orpheus-decoder --profile MODEL WINDOW 1|4|8");
         auto model = std::make_shared<Model>(Model::load(argv[2]));
-        Decoder decoder(model);
+        Decoder decoder(model, {.preparation = GraphPreparation::disabled});
         profile(decoder, precision_name(model->precision()), argv[3], argv[4][0] - '0');
         return 0;
     }
@@ -477,7 +451,10 @@ int main(int argc, char** argv) try {
     bool exact = true;
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     const std::string mode = precision_name(model->precision());
-    Decoder decoder(model);
+    // Preserve the historical eager benchmark, diagnostic and profiler controls.
+    DecoderOptions options;
+    if (bench || diagnose || action == "--compare") options.preparation = GraphPreparation::disabled;
+    Decoder decoder(model, options);
     if (windows) {
         bool incomplete = false;
         for (int i = 3; i < argc; ++i) {

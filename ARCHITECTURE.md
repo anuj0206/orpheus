@@ -90,10 +90,12 @@ Preallocate one scratch arena per workspace for temporary tensors and library wo
 
 Write one explicit C++ implementation and keep eager execution available for validation and profiling. Start with one compute stream. Capture the single-token decoder step first, after validating eager generation. Keep the frontend, encoder and prefill eager initially. Both replay strategies read the current token, position, valid length and stop state from stable device storage.
 
-- **C1, single graph.** Capture one launch configuration that supports all 4,096 positions. Let attention kernels bound work using the actual valid length.
-- **C2, preferred candidate.** Capture graphs with attention capacities of 128, 256, 512, 1,024, 2,048 and 4,096 positions. Share the full KV allocation. Choose the smallest bucket covering the valid length including the new key, and mask unused positions. Track scheduled positions on the host so a group of queued steps can switch graphs at a boundary without an extra status read. Device stop checks still apply to every step.
+**M5.2 Q2 · Graph layout.** Build both configurations on the same replay path. Use C2 by default and keep C1 as an explicit benchmark control. The first implementation replays one token per launch to isolate layout costs. The choice of loop strategy remains open.
 
-**Native decoder benchmark.** Compare eager, C1 and C2 with identical INT8 weights, token policy, cache layout and polling interval. First verify token IDs, stop reasons and cache bounds against eager, including a stop just before a bucket change. Test lengths immediately below, at and above each interior boundary and the final valid slot. Time warmed fixed-work replay and full generation separately on the Experiment 1 fixtures. Report median and p95 step latency, complete window time, capture and instantiation cost, and peak device memory. Include graph switches in timed runs. Prefer C1 if C2 provides no repeatable end-to-end benefit.
+- **C1, single graph.** Capture only the 4,096-position configuration. Let attention kernels bound work using the actual valid length.
+- **C2, default.** Capture graphs with self-attention capacities of 128, 256, 512, 1,024, 2,048 and 4,096 positions. Share the full KV allocation. Choose the smallest bucket covering the valid length including the new key, and mask unused positions. Track scheduled positions on the host so a group of queued steps can switch graphs at a boundary without an extra status read. Device stop checks still apply to every step.
+
+**Native decoder benchmark.** Compare eager, C1 and C2 with identical INT8 weights, token policy, cache layout and polling interval. First verify token IDs, stop reasons and cache bounds against eager, including a stop just before a bucket change. Test lengths immediately below, at and above each interior boundary and the final valid slot. Time warmed fixed-work replay and full generation separately on the Experiment 1 fixtures. Report median and p95 step latency, complete window time, capture and instantiation cost, and peak device memory. Include graph switches in timed runs. Repeat the comparison after attention specialization and review any change to the default with the project owner.
 
 **M5.2 Q1 · Graph preparation.** When replay is enabled, prepare graphs during decoder construction once the model, kernel choices and workspace addresses are stable. Ordinary callers can generate immediately without a separate warmup call. Keep prepared graphs for the lifetime of that decoder and reuse them across audio windows.
 
@@ -104,7 +106,7 @@ Write one explicit C++ implementation and keep eager execution available for val
 | Lazy | Defer all graphs. | Prepare each graph once as needed. |
 | Disabled | Skip graph preparation. | Use the eager decoder. |
 
-An optional warmup call can finish preparing the remaining graphs before recording starts. Repeated calls reuse prepared graphs. Full preparation covers the active decoder configuration only. Keep the set of common buckets open until measured.
+An optional warmup call can finish preparing the remaining graphs before recording starts. Repeated calls reuse prepared graphs. Full preparation covers the active decoder configuration only. The initial Automatic policy prepares C2 through 1,024 positions, covering both M5.1 windows. Revisit that cutoff after measuring first-use delays.
 
 **Startup and first-use benchmark (planned).** Compare Automatic and Full against Lazy and Disabled with the same weights, workspace, kernels and polling policy. Run C1 and C2 separately. For C1, Automatic and Full should coincide.
 
@@ -181,7 +183,7 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 ## Decisions deferred until measurement
 
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
-- Which execution mode to enable by default and which bucket sizes to retain after the native decoder benchmark.
+- Which replay loop to use by default and which C2 bucket sizes to retain after attention specialization.
 - Whether to prepare all graphs at decoder construction by default after comparing total startup cost, memory use and first-use delays.
 - Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
 - Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.

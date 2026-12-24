@@ -1,5 +1,7 @@
 #include "inference/decoder.hpp"
 #include "core/scratch_arena.hpp"
+#include "runtime/graph.hpp"
+#include <algorithm>
 #include <variant>
 
 namespace orpheus::inference {
@@ -102,9 +104,17 @@ struct Decoder::Impl {
     Weight head = model->tensor<BF, vocabulary, hidden>("decoder.output.weight");
     std::vector<Block> blocks;
 
-    explicit Impl(std::shared_ptr<const Model> owner) : model(std::move(owner)) {
+    // Declare last so the graphs release their references before the workspace.
+    const DecoderOptions options;
+    std::array<Graph, graph_capacities.size()> graphs;
+
+    Impl(std::shared_ptr<const Model> owner, DecoderOptions config)
+        : model(std::move(owner)), options(config) {
         for (int i = 0; i < layers; ++i)
             blocks.push_back(bind_block(*model, i, cache.span().subspan(i * cache_elements, cache_elements)));
+        if (options.preparation == GraphPreparation::full) prepare(capacity);
+        if (options.preparation == GraphPreparation::automatic)
+            prepare(options.layout == GraphLayout::single ? capacity : 1024);
     }
 
     // Stream order makes the same unpack buffer reusable across all 18 projections.
@@ -142,14 +152,14 @@ struct Decoder::Impl {
         }
     }
 
-    void block(const Block& layer, Matrix<float> x, const int* position) {
+    void block(const Block& layer, Matrix<float> x, const int* position, std::size_t attention_capacity) {
         const auto n = x.extent(0);
         Matrix<float> z(normalized, {n, hidden});
         Matrix<BF> temp(a, {n, hidden}), attended(b, {n, hidden});
         Matrix<BF> qkv(wide, {n, 3 * hidden});
         layer_norm(x, layer.self.weight, layer.self.bias, z, stream);
         project(layer.qkv, z, qkv);
-        const auto length = position ? capacity : n;
+        const auto length = position ? attention_capacity : n;
         auto k = layer.self_k.slice<1>(0, length), v = layer.self_v.slice<1>(0, length);
         write_kv(qkv.slice<1>(hidden, hidden), qkv.slice<1>(2 * hidden, hidden),
                  k, v, stream, position);
@@ -173,14 +183,15 @@ struct Decoder::Impl {
         residual(x, temp, x, stream);
     }
 
-    void step(std::size_t prompt, int scheduled, Trace* trace, const int* forced) {
+    void step(std::size_t prompt, int scheduled, Trace* trace, const int* forced,
+              std::size_t attention_capacity = capacity) {
         const int* position = scheduled ? &state.data()->position : nullptr;
         const auto n = scheduled ? 1 : prompt;
         Matrix<float> x(residuals, {n, hidden});
         TensorView<const int, std::dynamic_extent> tokens(ids.span(), {scheduled ? capacity : prompt});
         embed(tokens, 0, table, positions, x, stream, position);
         for (std::size_t i = 0; i < layers; ++i) {
-            block(blocks[i], x, position);
+            block(blocks[i], x, position, attention_capacity);
             if (trace && !scheduled)
                 check(cudaMemcpyAsync(trace->blocks.data() + i * x.size(), x.data(),
                                       x.size() * sizeof(float), cudaMemcpyDeviceToHost, stream.get()));
@@ -190,10 +201,55 @@ struct Decoder::Impl {
         layer_norm(x.slice<0>(n - 1, 1), final_norm.weight, final_norm.bias, last, stream);
         to_bf16(last, cast, stream);
         linear.project(head, cast, logits);
-        if (trace)
-            check(cudaMemcpyAsync(trace->logits.data() + scheduled * vocabulary, logits.data(),
-                                  vocabulary * sizeof(BF), cudaMemcpyDeviceToHost, stream.get()));
         select(logits, state.data(), ids.data(), stream, forced);
+    }
+
+    std::size_t bucket(int valid) const {
+        if (options.layout == GraphLayout::single) return graphs.size() - 1;
+        const auto it = std::lower_bound(graph_capacities.begin(), graph_capacities.end(), valid);
+        if (it == graph_capacities.end()) throw std::logic_error("decode exceeds graph capacity");
+        return std::size_t(it - graph_capacities.begin());
+    }
+
+    void replay(std::size_t index) {
+        auto& graph = graphs[index];
+        if (!graph.ready()) {
+            // For a single-token step the current position and ID always come
+            // from the device. No host prompt or trace addresses are captured.
+            graph.capture(stream, [&] { step(1, 1, nullptr, nullptr, graph_capacities[index]); });
+        }
+        graph.launch(stream);
+    }
+
+    void prepare(int through) {
+        if (options.preparation == GraphPreparation::disabled) return;
+        const auto last = bucket(through);
+        const auto first = bucket(1);
+        const auto pending = std::find_if(graphs.begin() + first, graphs.begin() + last + 1,
+                                          [](const Graph& g) { return !g.ready(); });
+        if (pending == graphs.begin() + last + 1) return;
+
+        // Warm the same projections and attention on a private one-token
+        // request. Each replay writes position 0 before reading self KV.
+        const State initial = start(1, 1);
+        const int bos = 0;
+        try {
+            check(cudaMemsetAsync(cache.data(), 0, cache.span().size_bytes(), stream.get()));
+            ids.upload({&bos, 1}, stream);
+            state.upload({&initial, 1}, stream);
+            step(1, 1, nullptr, nullptr);
+            stream.synchronize();
+            for (auto i = first; i <= last; ++i) {
+                if (graphs[i].ready()) continue;
+                state.upload({&initial, 1}, stream);
+                replay(i);
+            }
+            state.upload({&initial, 1}, stream);
+            stream.synchronize();
+        } catch (...) {
+            cudaStreamSynchronize(stream.get());
+            throw;
+        }
     }
 
     Result run(const Request& r, Trace* trace, std::span<const int> forced) {
@@ -221,7 +277,20 @@ struct Decoder::Impl {
                 const int until = std::min(limit, result.scheduled + r.poll);
                 for (; result.scheduled < until; ++result.scheduled) {
                     const auto* prefix = std::size_t(result.scheduled) < forced.size() ? forced_ids.data() : nullptr;
-                    step(prompt, result.scheduled, trace, prefix);
+                    if (!result.scheduled || prefix || options.preparation == GraphPreparation::disabled) {
+                        step(prompt, result.scheduled, trace, prefix);
+                    } else {
+                        // Prefill produced choice 0. Each scheduled decode adds
+                        // one key. A stopped GPU suppresses later queued writes.
+                        const auto index = bucket(prompt + result.scheduled);
+                        replay(index);
+                        ++result.replays[index];
+                    }
+                    // Selection only reads logits. Keep host copies out of capture.
+                    if (trace)
+                        check(cudaMemcpyAsync(trace->logits.data() + result.scheduled * vocabulary,
+                                              logits.data(), vocabulary * sizeof(BF),
+                                              cudaMemcpyDeviceToHost, stream.get()));
                     if (!result.scheduled) prefilled.record(stream);
                 }
                 end.record(stream);
@@ -250,13 +319,19 @@ struct Decoder::Impl {
     }
 };
 
-Decoder::Decoder(std::shared_ptr<const Model> model) {
+Decoder::Decoder(std::shared_ptr<const Model> model, DecoderOptions options) {
     if (!model || model->device() != device_profile().ordinal)
         throw std::invalid_argument("expected a model on the current GPU");
-    impl_ = std::make_unique<Impl>(std::move(model));
+    impl_ = std::make_unique<Impl>(std::move(model), options);
 }
 
 Decoder::~Decoder() = default;
+
+void Decoder::warmup() { impl_->prepare(capacity); }
+
+std::size_t Decoder::prepared_graphs() const {
+    return std::count_if(impl_->graphs.begin(), impl_->graphs.end(), [](const Graph& g) { return g.ready(); });
+}
 
 Result Decoder::generate(const Request& r, Trace* trace, std::span<const int> forced) {
     return impl_->run(r, trace, forced);
