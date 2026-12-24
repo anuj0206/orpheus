@@ -44,7 +44,9 @@ These are medians across the first three layers at choice 249. The reads are wit
 
 **Clock sensitivity.** With clocks and caches left unmanaged, the first QKV sample in the three-layer capture ran at 570 MHz and the other eight launches at roughly 2,040 MHz. The six-layer counter pass ran at 420–1,137 MHz and reported lower DRAM throughput (median 48–50%). Both passes and the [earlier profile](m5.md#hardware-counters) show the same occupancy and stall ranking. The exact bandwidth percentages vary with clock state and profiler replay. The data support testing memory access efficiency alongside parallelism. They do not establish a fixed bandwidth ceiling.
 
-## Questions for the optimization review
+## Deferred optimization ideas
+
+The profiling pass is complete. Keep the current implementation for M5. Revisit these questions using the full audio pipeline to measure the effect on transcription latency.
 
 1. Can we issue the next group's loads earlier while preserving the exact order of the FP32 sums? This could benefit all three shapes. Check register use and occupancy.
 2. Is dividing the long down-projection rows across more warps worth the extra reduction? Changing the reduction order risks the [same rounding problem seen in attention](m54-numerics.md). Equalizing up and down is a useful comparison. Other optimizations could save more.

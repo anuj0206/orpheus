@@ -190,6 +190,7 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 ## Decisions deferred until measurement
 
+- **INT8 GEMV optimization deferred after [M5.5](benchmarks/native/m55-gemv.md).** Keep the current one-warp-per-row kernel for QKV and both MLP projections. Revisit when profiling the full audio pipeline shows how much these calls contribute to latency. Compare shared improvements such as prefetching and shape specialization against the saved baseline, and check exact native tokens before adoption.
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
 - Which C2 bucket sizes to retain after attention specialization.
 - Whether to offer adaptive polling (Q5 option D). Compare fixed presets (C) with intervals adjusted to a target time between checks using measured decoder speed. Hold audio, model, graph configuration and token policy fixed. Verify equivalent output, then compare throughput, p95 and worst time between checks, cancellation delay and work queued past a stop across context lengths and GPUs.
