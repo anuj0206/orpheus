@@ -126,7 +126,9 @@ An optional warmup call can finish preparing the remaining graphs before recordi
 
 **M5.2 Q5 · Result publication.** Use B for live requests and A for offline requests. At each poll, publish the [live window preview](docs/decoder.md#live-window-previews) if the complete event prefix changed. Replace the previous snapshot so that a repetition stop can retract pedal events. Offline requests transfer the continuation once at the end. Both paths return one owned window result. The session owns revisions across windows, absolute time and commitment.
 
-**M5.3 · Single-token attention.** The [eager profile](benchmarks/native/m5.md) put single-token cross-attention first. Follow the [eight design decisions](docs/single-token-attention.md) to compare the reference, an improved one-block kernel and a split kernel. Measure self-attention separately by history length. Keep prefill on the existing implementation.
+**M5.3 · Single-token attention.** The [eager profile](benchmarks/native/m5.md) put single-token cross-attention first. The original [split experiment](benchmarks/native/m53-attention.md) changed sustained endings. Keep it opt-in.
+
+**M5.4 · Numerical consistency.** The [ordered kernel](benchmarks/native/m54-numerics.md) distributes independent dot products across blocks and preserves the native summation order. Default to it for cross-attention and self-attention buckets of 256 and above on the RTX 4050 Laptop GPU with full C2 and single-step replay. Keep reference prefill. The CPU diagnostic mirrors the GPU reduction order and fused weighted sum. A near-tie on identical scores still separates both from upstream Aria.
 
 **M3 review Q5 · Layered decoder validation.** Aim for exact token parity in M4 against a reference using the same precision and prompt. Require exact indexing, packed weights, scales and policy decisions on identical logits. Use documented, operation-specific tolerances for activations and forced-token logits. For every free-generation mismatch, record the first divergence, the competing tokens, their score margins, the numerical error and the resulting event differences. Investigate before accepting a near tie.
 
@@ -140,7 +142,7 @@ Keep model code behind thin operation interfaces that support fused operations. 
 
 At initialization, check GPU compute capability, precision support and kernel resource requirements against the available implementations. Select validated defaults per operation and workload (prefill, single-token decode and any attention buckets). Allow explicit benchmark overrides subject to the same checks. Use a compatible fallback that preserves the requested precision or report which requirement the device cannot meet.
 
-Resolve the kernel plan before sizing scratch storage and capturing graphs. Check the resulting memory budget against available VRAM. Eager execution and graph capture use the same selections. Keep device queries and candidate selection outside the token loop.
+Resolve the kernel plan before sizing scratch storage and capturing graphs. Check the resulting memory budget against available VRAM. Within a decoder, eager diagnostic steps and captured decode use the same resolved plan. Keep device queries and candidate selection outside the token loop.
 
 **Stretch goal.** Once multiple validated implementations exist, optionally benchmark a small candidate list per operation on the user's GPU. Cache results by device, driver, engine build, model, precision and workload. The first release requires no tuning run or generic kernel registry.
 

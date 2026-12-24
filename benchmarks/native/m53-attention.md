@@ -1,5 +1,7 @@
 # M5.3 · Single-token attention on the RTX 4050 Laptop GPU
 
+The [M5.4 follow-up](m54-numerics.md) resolves the CPU/GPU discrepancy below and evaluates a separate kernel that preserves native token choices. This report describes the original split experiment.
+
 **Keep the reference kernel as the default.** The combined candidate reduced median INT8 decoder time by 27.3% on the short window and 32.2% on the long window. It passed the [latency targets](../../docs/single-token-attention.md) and failed the token and musical requirements. Cross-attention alone also failed parity. No GPU received a new default.
 
 [Design decisions](../../docs/single-token-attention.md) · [Timing summaries](m53-attention.jsonl) · [Per-window differences](m53-parity.jsonl) · [Matched histories](m53-audit.jsonl) · [CUDA source](../../src/cuda/kernels/attention.cu)
@@ -60,7 +62,7 @@ The audit runs the native reference, replays its complete choice history through
 
 The INT8 long fixture had one changed decision on identical history. At step 279 the highest-scoring ID was the same, but the weighted timestamp changed. Free generation differed in 14 token slots. Later differences in a free run can follow from one earlier choice. The experiment changes both dot-product and softmax reduction order. It does not isolate which operation first changes the result.
 
-On INT8 recording 87 at zero-based step 518 the CPU policy oracle chose an ID one higher than the reference GPU policy from identical reference logits. This occurred on the existing implementation. The audit records it separately and checks that isolated GPU policy replay reconstructs the native path. No production policy changed. The reason for this discrepancy is open.
+On INT8 recording 87 at zero-based step 518 the CPU policy oracle chose an ID one higher than the reference GPU policy from identical reference logits. This occurred on the existing implementation. The audit records it separately and checks that isolated GPU policy replay reconstructs the native path. The [subsequent selector experiment](m54-numerics.md#why-the-selectors-disagreed) identified the rounding difference and corrected the CPU check.
 
 The candidate passed both fixed numerical regression suites. The five M5.0 upstream probes still reported differences. All 19 Release tests passed including reference and optimized attention, replay parity under matched plans, and a forced prefix crossing a C2 boundary. Compute Sanitizer reported zero errors for memory, initialization and synchronization checks on `test_attention`. The targeted race check was limited to 20 decode launches.
 

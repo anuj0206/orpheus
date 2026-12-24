@@ -1,6 +1,6 @@
 # M5.3 · Single-token decoder attention
 
-[Measured outcome](../benchmarks/native/m53-attention.md) · The new kernels remain opt-in. They passed the timing target and changed musical events.
+The [M5.3 split kernels](../benchmarks/native/m53-attention.md) remain opt-in because they changed musical events. The [M5.4 follow-up](../benchmarks/native/m54-numerics.md) preserves reduction order and passes the Q7 and Q8 native checks on the measured device.
 
 ## Q1 · Scope and measurement order
 

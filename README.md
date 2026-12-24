@@ -6,7 +6,7 @@ Start with the [native build and tests](docs/development.md), then [prepare the 
 
 [M5.0](benchmarks/native/m5-parity.md) traces the two open musical discrepancies through matched token histories. [M5.1](benchmarks/native/m5.md) measures the eager decoder. [M5.2](benchmarks/native/m5-graphs.md) compares a full-capacity graph (C1) with the default bucketed graphs (C2). The [replay experiment](benchmarks/native/m5-replay.md) tests single steps, fixed groups of four and bounded GPU loops.
 
-[M5.3](benchmarks/native/m53-attention.md) tests one-block and split attention for single-token decoding. The fastest tested plan reduced INT8 decoder time by 27–32% on the two fixtures. It remains opt-in because some sustained note endings changed.
+[M5.3](benchmarks/native/m53-attention.md) found faster split attention that changed sustained note endings. [M5.4](benchmarks/native/m54-numerics.md) preserves the original order of additions. It matched all 19,603 native choices and is enabled for the RTX 4050 Laptop GPU with the default graph settings. The same study checks CPU, CUDA and Aria token selection on identical scores.
 
 The six experiments below use a separate research environment on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
 

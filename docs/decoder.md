@@ -44,9 +44,11 @@ Both retain single-step graphs alongside their grouped graphs. A group needs fou
 
 The native `--generate`, `--verify` and `--strict` commands use the C2 default. The original `--bench`, `--bench-bulk`, `--profile`, `--compare` and `--diagnose` commands preserve their eager baselines. For interleaved eager, C1 and C2 runs, use [the graph benchmark](../benchmarks/native/m5-graphs.md).
 
-## Experimental single-token attention
+## Single-token attention
 
-The reference remains the default on every device. The [M5.3 comparison](../benchmarks/native/m53-attention.md) found faster kernels and new musical differences. Use `DecoderOptions::attention` to override individual launch configurations before capture. A zero thread count selects the reference. C1 always uses the final self-attention entry. C2 chooses by scheduled key count. Prefill and incompatible paired-load alignments use the reference.
+With Full C2 and single-step replay, the RTX 4050 Laptop GPU (SM 8.9) uses [ordered attention](../benchmarks/native/m54-numerics.md) for cross-attention and self-attention buckets from 256 through 4,096. The 128 bucket, prefill, other GPUs and other graph modes default to the reference. The decoder resolves this once before allocating its arena. The ordered plan adds 192 KiB plus two alignment bytes. Forced diagnostic steps follow the same plan as graph replays in that decoder.
+
+Omit `DecoderOptions::attention` for automatic selection. Pass `AttentionPlan{}` or `--attention ref` to force the original reference. Override cross-attention alone with `--attention ordered`, or specify cross and all six self-attention buckets with `--attention ordered,ref,ordered,ordered,ordered,ordered,ordered`. The C1 control uses the final self-attention entry. The [M5.3 split plan](../benchmarks/native/m53-attention.md) below remains experimental and can change musical events.
 
 ~~~cpp
 AttentionPlan plan;
