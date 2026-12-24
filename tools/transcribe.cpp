@@ -8,13 +8,19 @@
 #include <iostream>
 #include <string_view>
 
+int live_command(int argc, char** argv);
+
 namespace {
 using namespace orpheus;
 using json = nlohmann::json;
 using Path = std::filesystem::path;
 using Clock = std::chrono::steady_clock;
 
-const char* usage = R"(Usage: orpheus transcribe INPUT [-o OUTPUT.mid] [options]
+const char* usage = R"(Usage: orpheus live [--device N | --replay FILE] [-o OUTPUT.mid] [options]
+       orpheus live --help
+       orpheus transcribe INPUT [-o OUTPUT.mid] [options]
+
+File transcription options
   --model PATH            Prepared model (default ORPHEUS_MODEL or build/piano-int8.safetensors)
   --json PATH             Save timed events, diagnostics and coverage
   --channel average|left|right
@@ -155,6 +161,7 @@ void report(const Path& path, const Transcript& r, double load, double ms, bool 
 } // namespace
 
 int run(int argc, char** argv) try {
+    if (argc >= 2 && std::string_view(argv[1]) == "live") return live_command(argc, argv);
     if ((argc == 2 && std::string_view(argv[1]) == "--help") ||
         (argc == 3 && std::string_view(argv[1]) == "transcribe" && std::string_view(argv[2]) == "--help")) {
         std::cout << usage;

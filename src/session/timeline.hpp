@@ -16,6 +16,8 @@ public:
     Timeline(Transcript& output, const Options& options);
     bool idle() const;
     std::vector<int> prompt(Sample origin, Sample cursor, bool shorten);
+    // A streaming caller may release events already folded into the held state.
+    void discard_past();
     void accept(const WindowResult& result, Sample origin, SampleRange range, std::span<const float> owned);
     void close(Sample at, Reason reason);
 private:
@@ -24,7 +26,7 @@ private:
     const Options& opt;
     std::array<Note, 128> notes{};
     bool pedal{};
-    std::uint64_t next_note = 1;
+    std::uint64_t next_note = 1, next_event = 1;
     Sample zeros{};
     std::size_t history_start{};
     std::array<bool, 128> held{};

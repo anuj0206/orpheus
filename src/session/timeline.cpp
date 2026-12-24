@@ -85,8 +85,13 @@ std::vector<int> Timeline::prompt(Sample origin, Sample cursor, bool shorten) {
     return ids;
 }
 
+void Timeline::discard_past() {
+    out.events.erase(out.events.begin(), out.events.begin()+history_start);
+    history_start = 0;
+}
+
 void Timeline::emit(TimedEvent e, Reason why, std::uint64_t id) {
-    out.events.push_back({e, out.events.size()+1, id, why});
+    out.events.push_back({e, next_event++, id, why});
 }
 
 void Timeline::end(int pitch, Sample at, Reason why) {

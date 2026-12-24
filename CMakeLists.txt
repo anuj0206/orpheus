@@ -52,6 +52,8 @@ add_library(orpheus STATIC
     src/inference/policy.cpp
     src/inference/decoder.cpp
     src/inference/window.cpp
+    src/inference/live.cpp
+    src/session/live.cpp
     src/session/session.cpp
     src/session/timeline.cpp
     src/session/midi.cpp
@@ -76,7 +78,8 @@ endfunction()
 
 add_executable(orpheus-window tools/window.cpp)
 target_link_libraries(orpheus-window PRIVATE orpheus nlohmann_json::nlohmann_json)
-add_executable(orpheus-cli tools/transcribe.cpp)
+add_executable(orpheus-cli tools/transcribe.cpp tools/live.cpp)
+target_include_directories(orpheus-cli PRIVATE src)
 set_target_properties(orpheus-cli PROPERTIES OUTPUT_NAME orpheus)
 target_link_libraries(orpheus-cli PRIVATE orpheus nlohmann_json::nlohmann_json)
 
@@ -128,6 +131,11 @@ if(BUILD_TESTING)
     orpheus_test(policy tests/policy.cpp gpu)
     orpheus_program(test_input tests/input.cpp)
     orpheus_program(test_capture tests/capture.cpp)
+    orpheus_program(test_live tests/live.cpp)
+    add_test(NAME live COMMAND test_live)
+    add_test(NAME live_help COMMAND orpheus-cli live --help)
+    set_tests_properties(live_help PROPERTIES LABELS "cpu" PASS_REGULAR_EXPRESSION "--list-devices")
+    set_tests_properties(live PROPERTIES LABELS "cpu")
     add_test(NAME capture COMMAND test_capture)
     set_tests_properties(capture PROPERTIES LABELS "cpu" TIMEOUT 15)
     orpheus_program(test_session tests/session.cpp)
@@ -145,6 +153,13 @@ if(BUILD_TESTING)
     endif()
     set(ORPHEUS_DECODER_FIXTURES "" CACHE PATH "Trace directory from tests/reference/decoder.py")
     set(ORPHEUS_AUDIO_FIXTURES "" CACHE PATH "Native audio references from tests/reference/m6_audio.py")
+    set(ORPHEUS_LIVE_FIXTURE "" CACHE FILEPATH "Optional recording for live CLI replay (at least one second)")
+    if(ORPHEUS_LIVE_FIXTURE AND ORPHEUS_INT8_MODEL)
+        add_test(NAME live_replay COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:orpheus-cli>" "-DMODEL=${ORPHEUS_INT8_MODEL}"
+            "-DINPUT=${ORPHEUS_LIVE_FIXTURE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_cli.cmake")
+        set_tests_properties(live_replay PROPERTIES LABELS "gpu;reference" RESOURCE_LOCK gpu TIMEOUT 120)
+    endif()
     orpheus_program(test_audio tests/audio.cpp)
     orpheus_program(test_window tests/window.cpp)
     target_include_directories(test_window PRIVATE benchmarks/native)
