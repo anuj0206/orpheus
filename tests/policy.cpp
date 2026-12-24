@@ -15,6 +15,7 @@ int main() try {
     constexpr char laptop[] = "NVIDIA GeForce RTX 4050 Laptop GPU";
     std::copy_n(laptop, sizeof(laptop), device.properties.name);
     DecoderOptions config;
+    REQUIRE(config.selection == SelectionMath::aria);
     const auto measured = config.resolve_attention(device);
     REQUIRE(measured.cross.math == AttentionMath::ordered);
     REQUIRE(measured.scratch_floats() == 12 * capacity);
@@ -63,10 +64,10 @@ int main() try {
     std::vector<BF> scores(vocabulary);
     auto run = [&](int prompt, int budget, std::initializer_list<std::pair<int, float>> peaks,
                    int expected, Stop stop, float floor = -30.f,
-                   SelectionMath math = SelectionMath::fused) {
+                   std::optional<SelectionMath> math = std::nullopt) {
         std::fill(scores.begin(), scores.end(), BF(floor));
         for (auto [i, value] : peaks) scores[i] = value;
-        REQUIRE(choose_cpu(scores, math) == expected);
+        REQUIRE((math ? choose_cpu(scores, *math) : choose_cpu(scores)) == expected);
         auto cpu = start(prompt, budget);
         auto tokens = initial;
         state.upload({&cpu, 1}, stream);
@@ -75,7 +76,9 @@ int main() try {
         stream.synchronize();
         for (int i = 0; i < 8; ++i) {
             advance_cpu(cpu, tokens, expected);
-            select(Matrix<const BF>(logits.span(), {1, vocabulary}), state.data(), ids.data(), stream, nullptr, math);
+            Matrix<const BF> matrix(logits.span(), {1, vocabulary});
+            if (math) select(matrix, state.data(), ids.data(), stream, nullptr, *math);
+            else select(matrix, state.data(), ids.data(), stream);
         }
         State result{};
         state.download({&result, 1}, stream);
@@ -91,17 +94,13 @@ int main() try {
     run(1, 1, {{392, 9.9f}, {393, 10.f}, {391, 9.8f}, {394, 9.9f}}, 393, Stop::budget);
     run(1, 1, {{410, 10.f}, {411, 9.9f}, {412, 9.9f}}, 411, Stop::budget);
     // Equal peaks with a diffuse tail exercise tree order, FMA and both together.
-    run(1, 1, {{404, 0.f}, {405, 0.f}}, 405, Stop::budget, -14.f);
-    run(1, 1, {{409, 0.f}, {410, 0.f}}, 410, Stop::budget, -15.f);
+    run(1, 1, {{404, 0.f}, {405, 0.f}}, 405, Stop::budget, -14.f, SelectionMath::fused);
+    run(1, 1, {{409, 0.f}, {410, 0.f}}, 410, Stop::budget, -15.f, SelectionMath::fused);
+    run(1, 1, {{1976, 0.f}, {1977, 0.f}}, 1977, Stop::budget, -14.f, SelectionMath::fused);
+    run(1, 1, {{409, 0.f}, {410, 0.f}}, 409, Stop::budget, -15.f);
     run(1, 1, {{1976, 0.f}, {1977, 0.f}}, 1977, Stop::budget, -14.f);
-    run(1, 1, {{409, 0.f}, {410, 0.f}}, 409, Stop::budget, -15.f, SelectionMath::aria);
-    run(1, 1, {{1976, 0.f}, {1977, 0.f}}, 1977, Stop::budget, -14.f, SelectionMath::aria);
-    run(1, 1, {{404, 0.f}, {405, 0.f}}, 404, Stop::budget, -100.f);
-    run(1, 1, {{404, 0.f}, {405, 0.f}}, 405, Stop::budget, -100.f, SelectionMath::aria);
-    run(1, 1, {{3418, 10.f}}, 3418, Stop::window, -30.f, SelectionMath::aria);
-    run(1, 8, {{1, 10.f}}, 1, Stop::eos, -30.f, SelectionMath::aria);
-    run(1, 1, {{392, 9.9f}, {393, 10.f}, {391, 9.8f}, {394, 9.9f}},
-        393, Stop::budget, -30.f, SelectionMath::aria);
+    run(1, 1, {{404, 0.f}, {405, 0.f}}, 404, Stop::budget, -100.f, SelectionMath::fused);
+    run(1, 1, {{404, 0.f}, {405, 0.f}}, 405, Stop::budget, -100.f);
     run(1, 1, {{3418, 10.f}}, 3418, Stop::window);
     run(4, 1, {{2417, 10.f}}, 2417, Stop::budget);
     REQUIRE(run(4, 1, {{2418, 10.f}}, 2418, Stop::window).length == 4);

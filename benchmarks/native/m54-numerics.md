@@ -127,11 +127,11 @@ $clips = (Get-ChildItem build/m4-validation -Filter *.safetensors).FullName
 foreach($mode in 'int8','bf16') {
   $model = "build/piano-$mode.safetensors"
   $probes = (Get-ChildItem build/m4-probes -Filter "$mode-*.safetensors").FullName
-  & $decoder --generate $model @clips | Set-Content -Encoding ascii "build/m54/$mode-default.jsonl"
+  & $decoder --fused-selection --generate $model @clips | Set-Content -Encoding ascii "build/m54/$mode-default.jsonl"
   if($LASTEXITCODE){throw "generation failed $mode"}
-  & $decoder --attention ref --compare $model @probes | Set-Content -Encoding ascii "build/m54/$mode-probes-ref.jsonl"
+  & $decoder --fused-selection --attention ref --compare $model @probes | Set-Content -Encoding ascii "build/m54/$mode-probes-ref.jsonl"
   if($LASTEXITCODE -ne 2){throw "expected upstream differences $mode"}
-  & $decoder --attention "ordered,ref,ordered,ordered,ordered,ordered,ordered" --compare $model @probes | Set-Content -Encoding ascii "build/m54/$mode-probes-ordered.jsonl"
+  & $decoder --fused-selection --attention "ordered,ref,ordered,ordered,ordered,ordered,ordered" --compare $model @probes | Set-Content -Encoding ascii "build/m54/$mode-probes-ordered.jsonl"
   if($LASTEXITCODE -ne 2){throw "expected upstream differences $mode"}
   foreach($pair in @(
       @("build/m53/ref/$mode.jsonl","build/m54/$mode-default.jsonl"),
@@ -145,7 +145,7 @@ foreach($mode in 'int8','bf16') {
 
 ## Reproduce selector isolation
 
-Run on Windows with the same native fixtures. The probe also recomputes the previous serial CPU formula on every saved row. The four numbers in `misses` and `means` follow the table order above. Binary dumps are little-endian arrays under `build`, one row of 3,419 BF16 scores and one 32-bit CUDA choice per step.
+Run on Windows with the same native fixtures. Pin the fused selector to reproduce the measurements taken before the [M5.6 default change](m56-numerics.md). The probe also recomputes the previous serial CPU formula on every saved row. The four numbers in `misses` and `means` follow the table order above. Binary dumps are little-endian arrays under `build`, one row of 3,419 BF16 scores and one 32-bit CUDA choice per step.
 
 ~~~powershell
 $sel='build/native/release/orpheus-selection.exe'
@@ -153,12 +153,12 @@ New-Item -ItemType Directory -Force build/m54/after | Out-Null
 $clips=(Get-ChildItem build/m4-validation -Filter *.safetensors).FullName
 foreach($mode in 'int8','bf16'){
  $fixed=(Get-ChildItem build/m4 -Filter "$mode-*.safetensors").FullName
- & $sel "build/piano-$mode.safetensors" build/m54/after @fixed @clips | Set-Content -Encoding ascii "build/m54/$mode-after.jsonl"
+ & $sel --fused-selection "build/piano-$mode.safetensors" build/m54/after @fixed @clips | Set-Content -Encoding ascii "build/m54/$mode-after.jsonl"
  if($LASTEXITCODE){throw 'selection probe failed'}
 }
-& $sel --stress build/m54/after | Set-Content -Encoding ascii "build/m54/ties-after.jsonl"
+& $sel --fused-selection --stress build/m54/after | Set-Content -Encoding ascii "build/m54/ties-after.jsonl"
 if($LASTEXITCODE){throw 'ties test failed'}
-& $sel --branch build/piano-int8.safetensors build/m4-validation/87.safetensors 518 404 |
+& $sel --fused-selection --branch build/piano-int8.safetensors build/m4-validation/87.safetensors 518 404 |
     Set-Content -Encoding ascii build/m54/branch.jsonl
 ~~~
 

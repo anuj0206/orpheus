@@ -27,7 +27,7 @@ struct DecoderOptions {
     GraphReplay replay = GraphReplay::single;
     // Omitted selects the measured device default. AttentionPlan{} pins the reference.
     std::optional<AttentionPlan> attention{};
-    SelectionMath selection = SelectionMath::fused;
+    SelectionMath selection = default_selection;
     // Independent numerical diagnostics, disabled in normal inference.
     bool welford = false;
     bool tile_prefill = false;

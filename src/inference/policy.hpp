@@ -52,13 +52,14 @@ inline int pedal_loop(const int* ids, int n) {
     }
     return high - low <= span_ticks ? 2 * pairs : 0;
 }
-// Opt-in reproduction of the warmed batch-one Aria selector.
+// Match warmed, batch-one Aria by default. Preserve fused for comparisons.
 enum class SelectionMath { fused, aria };
+inline constexpr SelectionMath default_selection = SelectionMath::aria;
 inline constexpr int aria_lanes = 1024;
-int choose_cpu(std::span<const ops::BF> scores, SelectionMath math = SelectionMath::fused); // -1 if nonfinite
+int choose_cpu(std::span<const ops::BF> scores, SelectionMath math = default_selection); // -1 if nonfinite
 void advance_cpu(State& state, std::span<int> sequence, int token);
 
 // Device addresses. Forced choices are only used in diagnostic replay.
 void select(ops::Matrix<const ops::BF> scores, State* state, int* sequence,
-            const Stream& stream, const int* forced = nullptr, SelectionMath math = SelectionMath::fused);
+            const Stream& stream, const int* forced = nullptr, SelectionMath math = default_selection);
 } // namespace orpheus::inference

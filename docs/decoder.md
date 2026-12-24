@@ -121,8 +121,12 @@ On detection, the device sets `Stop::repetition` and prevents further sequence a
 - Every window rewrites cross KV for all six blocks and processes the entire prompt. Valid self KV length starts over, so stale storage is inaccessible. The last prefill row yields choice zero. Each further step appends the previous choice to the self cache, attends to its valid prefix and reuses the window's cross KV.
 - The GPU stores the sequence, position, logical length, choice count and stop reason. The position is also the valid self KV count before the next step. Queued steps after a stop can run scratch computations. They skip token and KV writes. The host observes cancellation between groups. The library drains its stream before returning.
 - A 72 MiB self cache and 26.37 MiB cross cache persist across calls. One arena holds FP32 residual and normalized rows, BF16 intermediates, logits, reusable INT8 unpack space and a dedicated cuBLAS workspace. Encoder staging shares temporary storage with decoder activations. The measured explicit workspace is 166.90 MiB including caches and control buffers. CUDA context, graph executables, library internals and host diagnostics are excluded.
-- [Selection](../src/cuda/kernels/select.cu) rejects nonfinite logits. It rounds the 1.05 multiplier on pedal-off ID 389 back to BF16, breaks ties by smaller ID, and rounds the probability-weighted local ID to nearest even. The local set includes the winner and IDs at least 392 within two bins. This last adjustment can change the token even when the top two scores agree across implementations.
+- [Selection](../src/cuda/kernels/select.cu) rejects nonfinite logits. It rounds the 1.05 multiplier on pedal-off ID 389 back to BF16, breaks argmax ties by smaller ID, and rounds the probability-weighted local ID half up by default. The local set includes the winner and IDs at least 392 within two bins. This last adjustment can change the token even when the top two scores agree across implementations.
 - EOS (1) is retained. A timestamp at or beyond 20 seconds (ID 2418) ends generation and removes the opener preceding it without trimming the prompt. The 4096-slot cache supports index 4095. As in upstream batch-one inference, generation reserves the final sequence slot for padding. It returns a context stop at length 4095. It never returns padding as music.
+
+### Token selection
+
+`DecoderOptions::selection` defaults to `SelectionMath::aria` for both precisions, including eager execution and captured graphs. It mirrors the [warmed Aria selector](../benchmarks/native/m56-numerics.md) on the checked inputs. Use `SelectionMath::fused` for the earlier reduction and nearest-even rounding. The decoder CLI accepts `--aria-selection` or `--fused-selection` before any attention override and action. The selector is fixed when the decoder is constructed.
 
 ## Reproduce reference checks
 
@@ -166,6 +170,8 @@ Verification requires consistent stop reasons and selection counts, exact short 
 
 ## Check against aligned MIDI
 
+The commands below preserve the historical fused M4 baseline consumed by the [M5.6 comparison](../benchmarks/native/m56-numerics.md#reproduce). Use that comparison to evaluate the current default against the saved baseline.
+
 Use the existing Experiment 3 WAV and MIDI files and `build/experiment6/runs.json`. The encoder is upstream PyTorch in both modes. Only the decoder is native. The script checks source hashes and uses the Experiment 6 scoring rules with an independent assignment cross-check. The scoring region is seconds 10 through 20. Release and pedal-extended ending scores use the same predicted off events against different labels.
 
 ~~~bash
@@ -175,7 +181,7 @@ python tests/reference/decoder_validation.py encode
 ~~~powershell
 $windows = (Get-ChildItem build/m4-validation/*.safetensors).FullName
 foreach ($mode in "int8", "bf16") {
-  & .\build\native\release\orpheus-decoder.exe --generate "build/piano-$mode.safetensors" $windows |
+  & .\build\native\release\orpheus-decoder.exe --fused-selection --generate "build/piano-$mode.safetensors" $windows |
     Set-Content -Encoding ascii "build/m4-validation/$mode.jsonl"
 }
 ~~~
@@ -199,7 +205,7 @@ Run the Windows comparison on the resulting traces. `--compare` checks policy an
 ~~~powershell
 foreach ($mode in "int8", "bf16") {
   $files = (Get-ChildItem "build/m4-probes/$mode-*.safetensors").FullName
-  & .\build\native\release\orpheus-decoder.exe --compare "build/piano-$mode.safetensors" $files |
+  & .\build\native\release\orpheus-decoder.exe --fused-selection --compare "build/piano-$mode.safetensors" $files |
     Set-Content -Encoding ascii "build/m4-validation/$mode-probes.jsonl"
   if ($LASTEXITCODE -eq 1) { throw "Comparison failed" }
 }

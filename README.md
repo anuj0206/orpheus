@@ -10,7 +10,7 @@ Start with the [native build and tests](docs/development.md), then [prepare the 
 
 [M5.5](benchmarks/native/m55-gemv.md) profiles the three single-token INT8 projections under CUDA Graph replay. [M5.6](benchmarks/native/m56.md) compares warm latency, startup, GPU memory and time to the first result across eager, graphs and ordered attention.
 
-The [M5.6 numerical review](benchmarks/native/m56-numerics.md) covers 42,063 selector decisions and all 24 labeled windows. The optional selector matches the warmed reference on the checked rows. Broader changes to the model math remain experimental because they lost sustained-ending matches.
+The [M5.6 numerical review](benchmarks/native/m56-numerics.md) covers 42,063 selector decisions and all 24 labeled windows. M5 concluded with the Aria selector as the default for INT8 and BF16. It matches the warmed reference on the checked rows. Broader changes to the model math remain experimental because they lost sustained-ending matches.
 
 The six experiments below use a separate research environment on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
 

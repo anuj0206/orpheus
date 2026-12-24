@@ -457,6 +457,7 @@ int main(int argc, char** argv) try {
     while (argc > 1) {
         const std::string_view flag(argv[1]);
         if (flag == "--aria-selection") options.selection = SelectionMath::aria;
+        else if (flag == "--fused-selection") options.selection = SelectionMath::fused;
         else if (flag == "--tile-prefill") options.tile_prefill = true;
         else if (flag == "--welford") options.welford = true;
         else if (flag == "--scaled") options.step_rounding = ops::Rounding::scaled;
@@ -489,7 +490,7 @@ int main(int argc, char** argv) try {
     }
 #endif
     if (!(windows && argc >= 4) && !(suite && argc == 4))
-        throw std::invalid_argument("usage: orpheus-decoder [--aria-selection] [--welford] [--tile-prefill]"
+        throw std::invalid_argument("usage: orpheus-decoder [--aria-selection|--fused-selection] [--welford] [--tile-prefill]"
                                     " [--scaled|--normalized|--scaled-normalized] --verify|--strict|--bench|--bench-bulk MODEL FIXTURE_DIR"
                                     " or --generate MODEL [--poll POLL] WINDOW [WINDOW ...]"
                                     " or --compare|--diagnose MODEL WINDOW [WINDOW ...]");

@@ -61,7 +61,7 @@ Comparison compare(std::span<const BF> row) {
 }
 
 void measure(const Trace& trace, const std::string& key, const std::filesystem::path& folder,
-             const Result* live = nullptr, SelectionMath math = SelectionMath::fused) {
+             const Result* live, SelectionMath math) {
     const auto gpu = fixture::choices(trace, math);
     if (live) require(gpu.size() == live->steps && gpu.back() == live->last &&
                       live->tokens.size() <= gpu.size() &&
@@ -96,8 +96,8 @@ void measure(const Trace& trace, const std::string& key, const std::filesystem::
 
 // Replace a single observed choice, then let normal greedy decoding resume.
 // First verify that forcing the unedited prefix is a neutral intervention.
-void branch(const char* weights, const char* window, int step, int replacement) {
-    Decoder decoder(std::make_shared<Model>(Model::load(weights)), {.attention = AttentionPlan{}});
+void branch(const char* weights, const char* window, int step, int replacement, SelectionMath math) {
+    Decoder decoder(std::make_shared<Model>(Model::load(weights)), {.attention = AttentionPlan{}, .selection = math});
     SafeFile file(window);
     const auto encoder = fixture::read<float>(file, "encoder", {1500,768});
     const auto prompt = fixture::ids(file, "prompt");
@@ -118,7 +118,7 @@ void branch(const char* weights, const char* window, int step, int replacement) 
     }
 }
 
-void stress(const std::filesystem::path& folder) {
+void stress(const std::filesystem::path& folder, SelectionMath math) {
     std::mt19937 rng(87);
     Trace trace;
     for (int j = 0; j < 4096; ++j) {
@@ -129,7 +129,7 @@ void stress(const std::filesystem::path& folder) {
         row[top] = row[top + 1] = BF(0.f);
         trace.logits.insert(trace.logits.end(), row.begin(), row.end());
     }
-    measure(trace, "ties", folder);
+    measure(trace, "ties", folder, nullptr, math);
 }
 } // namespace
 
@@ -155,18 +155,25 @@ int main(int argc, char** argv) try {
         require(count > 0, "no input traces");
         return 0;
     }
+    auto math = default_selection;
+    if (argc > 1 && std::string_view(argv[1]) == "--fused-selection") {
+        math = SelectionMath::fused;
+        --argc;
+        ++argv;
+    }
     if (argc == 6 && std::string_view(argv[1]) == "--branch") {
-        branch(argv[2], argv[3], std::stoi(argv[4]), std::stoi(argv[5]));
+        branch(argv[2], argv[3], std::stoi(argv[4]), std::stoi(argv[5]), math);
         return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "--stress") {
-        stress(argv[2]);
+        stress(argv[2], math);
         return 0;
     }
     require(argc >= 4 && !std::string_view(argv[1]).starts_with("--"),
-            "expected MODEL DIRECTORY WINDOW ... or --stress DIRECTORY or --branch MODEL WINDOW STEP ID");
+            "expected [--fused-selection] MODEL DIRECTORY WINDOW ... or --stress DIRECTORY"
+            " or --branch MODEL WINDOW STEP ID or --replay-aria SOURCE DIRECTORY");
     const auto model = std::make_shared<Model>(Model::load(argv[1]));
-    Decoder decoder(model, {.attention = AttentionPlan{}});
+    Decoder decoder(model, {.attention = AttentionPlan{}, .selection = math});
     for (int i = 3; i < argc; ++i) {
         SafeFile file(argv[i]);
         const auto encoder = fixture::read<float>(file, "encoder", {1500,768});
@@ -175,7 +182,7 @@ int main(int argc, char** argv) try {
         const auto result = decoder.generate(Request::bulk(encoder, prompt), &trace);
         const std::string key = std::string(precision_name(model->precision())) + "-" +
                                 std::filesystem::path(argv[i]).stem().string();
-        measure(trace, key, argv[2], &result);
+        measure(trace, key, argv[2], &result, math);
     }
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

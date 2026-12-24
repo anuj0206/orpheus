@@ -1,6 +1,6 @@
 # M5.6 · Numerical review
 
-**Keep the shipped defaults for now.** The optional selector matched every checked Aria decision on identical inputs. It changes one native velocity and the order of three later note endings. The experimental changes to the model math recover the original note and pedal cases, but trade away other sustained-ending matches. The [performance numbers](m56.md) describe the unchanged default.
+**Aria selection is now the default for INT8 and BF16.** It matched every checked Aria decision on identical inputs. It changes one native velocity and the order of three later note endings. The experimental changes to the model math recover the original note and pedal cases, but trade away other sustained-ending matches. The [performance numbers](m56.md) were collected with the previous fused selector.
 
 [Selection checks](m56-selection.jsonl) · [Five-probe experiments](m56-ablations.jsonl) · [All paired scores](m56-parity.jsonl) · [Original failure analysis](m5-parity.md)
 
@@ -12,7 +12,7 @@ On BF16 793 the two timestamps at steps 624 and 924 fell on opposite sides of th
 
 Three changes reproduce it on the recorded inputs. Sum exponentials in 1,024 logical lanes and reduce within 32-lane groups before combining those groups. Round each FP32 weighted product before adding. Reduce the retained probabilities and products in aligned groups of four, then round the resulting nonnegative mean halfway up. CUDA uses four passes of 256 physical threads. CPU mirrors the same operations. The pedal bias, argmax order, allowed neighbors and termination rules are unchanged.
 
-| Identical input rows | Count | Default differences from Aria | Optional selector differences |
+| Identical input rows | Count | Fused differences from Aria | Current selector differences |
 | --- | ---: | ---: | ---: |
 | Saved native logits | 19,603 | 1 | 0 |
 | Eager Aria validation logits | 18,364 | 2 | 0 |
@@ -20,11 +20,11 @@ Three changes reproduce it on the recorded inputs. Sum exponentials in 1,024 log
 
 All 42,063 CPU and GPU decisions also agreed with each other under the new policy. The rows include related inputs and synthetic stress cases. Use a separate validation set to estimate the error rate. The decoder applies the same rules across recordings.
 
-With `--aria-selection` alone, 23 of 24 validation outputs were unchanged. On INT8 87, ID 403 became 404 at step 518, moving velocity from 55 to 60. Three same-time endings changed order at 773, 775 and 777. The recording's velocity mean absolute error fell from 2.686 to 2.674. Attack, sustained-ending and pedal match counts were identical on every recording. This is a candidate for review under [Q7](../../docs/single-token-attention.md). The native default remains fused.
+With `--aria-selection` alone, 23 of 24 validation outputs were unchanged. On INT8 87, ID 403 became 404 at step 518, moving velocity from 55 to 60. Three same-time endings changed order at 773, 775 and 777. The recording's velocity mean absolute error fell from 2.686 to 2.674. Attack, sustained-ending and pedal match counts were identical on every recording. These changes were approved under [Q7](../../docs/single-token-attention.md). Use `--fused-selection` to reproduce the previous behavior. In the saved selection JSON, `default_vs_aria` refers to the original fused path and `candidate_vs_aria` to the current default.
 
 ## Selector timing
 
-A quick paired check on the RTX 4050 Laptop GPU with the Release library at `b7f3edb` found a small cost for the Aria selector. Keep the adoption decision tied to the [token changes above](#selection-on-identical-scores).
+A quick paired check on the RTX 4050 Laptop GPU with the Release library at `b7f3edb` found a small cost for the Aria selector. The [token changes above](#selection-on-identical-scores) were reviewed separately.
 
 | Median | Fused | Aria |
 | --- | ---: | ---: |
@@ -77,13 +77,13 @@ The candidate changed native tokens on 23 windows. Investigate the remaining mat
 
 ## Regression checks
 
-All 19 Release tests passed. After the final test-only change the policy test passed again. The default graph path reproduced all 24 original native validation outputs byte for byte. Compute Sanitizer memcheck reported zero errors for the attention and operations tests and for the new selector on the 23,699 saved native and synthetic rows.
+All 19 Release tests passed. After the final test-only change the policy test passed again. Before the selector change, the fused graph path reproduced all 24 original native validation outputs byte for byte. Compute Sanitizer memcheck reported zero errors for the attention and operations tests and for the new selector on the 23,699 saved native and synthetic rows.
 
 An additional memcheck on the entire policy test intermittently reported an invalid four-byte read in the conditional WHILE guard. The reported address was the base of the live four-byte counter. This was in the optional loop test, outside the selector. With allocation after earlier selection kernels, three of six repeated processes reported it. Initializing the allocation alone failed to eliminate the report. Allocating the counter with the other graph state before the first kernel, as the decoder does, passed six of six. The final test also writes a stale counter before **every** launch to verify the loop resets it, and passed eight of eight memcheck processes. The underlying cause of the allocation-order sensitivity is unresolved. Keep the loop experimental. The runtime and default single-step replay were unchanged by this test adjustment.
 
 ## Reproduce
 
-Use the [M4 setup](../../docs/decoder.md) including saved validation inputs and native outputs. Generate the [M5.4 selection traces](m54-numerics.md#reproduce-selector-isolation) with the default policy, including the synthetic ties. Keep raw scores and generated tokens under the ignored build directory.
+Use the [M4 setup](../../docs/decoder.md) including saved validation inputs and native outputs. Generate the [M5.4 selection traces](m54-numerics.md#reproduce-selector-isolation) with `--fused-selection`, including the synthetic ties. Keep raw scores and generated tokens under the ignored build directory.
 
 In the pinned WSL environment run
 
@@ -100,7 +100,7 @@ python benchmarks/native/run_numerics.py $decoder build/m56
 python benchmarks/native/run_numerics.py $decoder build/m56 --fixed
 ```
 
-The runner checks graph output against eager generation for each variant. It accepts the documented comparison exit code 2 for unresolved differences. To repeat an ablation, place its flags before `--compare` on the five M5.0 fixtures with the corresponding model. Omit `--aria-selection` for these original five-probe controls.
+The runner checks graph output against eager generation for each variant. It accepts the documented comparison exit code 2 for unresolved differences. To repeat an ablation, place its flags before `--compare` on the five M5.0 fixtures with the corresponding model. Specify `--fused-selection` for these original five-probe controls.
 
 Back in WSL run
 

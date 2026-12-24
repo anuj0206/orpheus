@@ -37,7 +37,7 @@ inline void matching(const Result& a, const Result& b) {
 
 // Apply the production selection reduction to isolated rows, including
 // decisions after a hypothetical early stop on the forced reference path.
-inline std::vector<int> choices(const Trace& trace, SelectionMath math = SelectionMath::fused) {
+inline std::vector<int> choices(const Trace& trace, SelectionMath math = default_selection) {
     const auto count = trace.logits.size() / vocabulary;
     std::vector<State> host(count, start(1, 1));
     Stream stream;
