@@ -1,13 +1,14 @@
 #pragma once
 
 #include "ops/decoder.hpp"
+#include "orpheus/window.hpp"
 
 namespace orpheus::inference {
 constexpr int vocabulary = 3419, capacity = 4096, boundary = 2418;
 constexpr int sequence_limit = capacity - 1; // Aria reserves the last slot for padding.
 inline constexpr int selection_threads = 256;
 static_assert((selection_threads & (selection_threads - 1)) == 0 && selection_threads <= vocabulary);
-enum class Stop { running, eos, window, budget, context, nonfinite, cancelled, repetition };
+using Stop = WindowStop;
 const char* name(Stop reason);
 
 struct State {

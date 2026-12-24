@@ -32,6 +32,7 @@ struct DecoderOptions {
     bool welford = false;
     bool tile_prefill = false;
     ops::Rounding step_rounding = ops::Rounding::standard;
+    bool audio_input = false;
     AttentionPlan resolve_attention(const DeviceProfile& device) const;
 };
 
@@ -50,13 +51,15 @@ constexpr int poll_interval(Workload workload) {
 }
 
 struct WindowEvent {
-    enum class Kind { note_on, note_end, pedal_up, pedal_down };
+    using Kind = TimedEvent::Kind;
     Kind kind;
     int time_ms;       // relative to the current window
     int pitch = -1;    // pedal events have no pitch
     int velocity = 0;  // only used for note_on
     bool operator==(const WindowEvent&) const = default;
 };
+
+std::vector<WindowEvent> parse_events(std::span<const int> complete);
 
 // Replace the previous provisional window, including on shrink or clear.
 // The view is valid only during this synchronous callback.
@@ -114,6 +117,10 @@ public:
     // Diagnostic replay forces the first forced.size() choices, then resumes normal selection.
     Result generate(const Request& request, Trace* trace = nullptr,
                     std::span<const int> forced = {});
+    // Audio mode uses the same workspace. Leave request.encoder empty.
+    // Optional host readback is for numerical tests only.
+    Result generate_audio(const Request& request, std::span<const float> pcm,
+                          std::span<float> readback = {});
     std::size_t workspace_bytes() const;
 private:
     struct Impl;

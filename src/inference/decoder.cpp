@@ -1,6 +1,8 @@
 #include "inference/decoder.hpp"
 #include "core/scratch_arena.hpp"
 #include "runtime/graph.hpp"
+#include "ops/encoder.hpp"
+#include <cmath>
 #include <algorithm>
 #include <optional>
 #include <string_view>
@@ -84,8 +86,8 @@ bool update_preview(Result& result, int usable, std::vector<WindowEvent>& events
     return result.complete != previous;
 }
 
-void validate(const Request& r, std::span<const int> forced) {
-    if (r.encoder.size() != audio * hidden || r.prompt.empty() || r.prompt.size() >= sequence_limit)
+void validate(const Request& r, std::span<const int> forced, bool from_pcm) {
+    if (r.encoder.size() != (from_pcm ? 0 : audio * hidden) || r.prompt.empty() || r.prompt.size() >= sequence_limit)
         throw std::invalid_argument("invalid encoder or prompt length");
     if (std::ranges::find(poll_intervals, r.poll) == poll_intervals.end())
         throw std::invalid_argument("invalid polling interval");
@@ -99,6 +101,13 @@ void validate(const Request& r, std::span<const int> forced) {
         throw std::invalid_argument("invalid forced prefix or prefix exceeds budget");
 }
 } // namespace
+
+std::vector<WindowEvent> parse_events(std::span<const int> complete) {
+    std::vector<WindowEvent> events;
+    if (complete_events(complete, &events) != complete.size())
+        throw std::invalid_argument("incomplete event sequence");
+    return events;
+}
 
 std::size_t AttentionPlan::scratch_floats() const {
     if (!cross.valid()) throw std::invalid_argument("invalid cross-attention plan");
@@ -149,6 +158,17 @@ struct Decoder::Impl {
     DeviceBuffer<int> ids{capacity}, forced_ids{capacity};
     DeviceBuffer<BF> cache{layers * cache_elements};
     const AttentionPlan attention_plan;
+    struct Audio {
+        Frontend frontend;
+        Encoder encoder;
+        Audio(const Stream& stream, const Model& model) : frontend(stream), encoder(model) {}
+        std::size_t bytes() const {
+            constexpr auto prefix = Linear::workspace_bytes + (audio * hidden + feature_count) * sizeof(float);
+            static_assert(prefix % 256 == 0 && audio <= capacity);
+            return checked_add(prefix, std::max(frontend.scratch_bytes(), Encoder::scratch_bytes));
+        }
+    };
+    std::unique_ptr<Audio> input_stage;
     ScratchArena arena;
     Linear linear{stream, arena.reserve<std::byte>(Linear::workspace_bytes, 256)};
     std::span<float> residuals = arena.reserve<float>(plane, 256);
@@ -175,7 +195,9 @@ struct Decoder::Impl {
 
     Impl(std::shared_ptr<const Model> owner, DecoderOptions config, const DeviceProfile& device)
         : model(std::move(owner)), attention_plan(config.resolve_attention(device)),
-          arena(arena_bytes(attention_plan)), options(config) {
+          input_stage(config.audio_input ? std::make_unique<Audio>(stream, *model) : nullptr),
+          arena(std::max(arena_bytes(attention_plan), input_stage ? input_stage->bytes() : std::size_t(0))),
+          options(config) {
         if (const auto count = attention_plan.scratch_floats())
             attention_scratch = arena.reserve<float>(count);
         if (options.replay != GraphReplay::single && options.preparation != GraphPreparation::full)
@@ -211,9 +233,28 @@ struct Decoder::Impl {
         }
     }
 
-    void prepare_audio(std::span<const float> encoder) {
-        check(cudaMemcpyAsync(residuals.data(), encoder.data(), encoder.size_bytes(),
-                              cudaMemcpyHostToDevice, stream.get()));
+    // The first decoder residual plane stays live through cross-KV preparation.
+    // Other captured addresses may be overwritten, never moved. The single
+    // stream orders each phase before the next one reuses its temporary bytes.
+    void encode(std::span<const float> pcm, std::span<float> readback) {
+        auto phase = [&] {
+            arena.rewind();
+            arena.reserve<std::byte>(Linear::workspace_bytes, 256);
+            auto dst = arena.reserve<float>(audio * hidden, 256);
+            if (dst.data() != residuals.data()) throw std::logic_error("embedding handoff layout");
+            return Matrix<float>(arena.reserve<float>(feature_count, 256), {frames, bands});
+        };
+        input_stage->frontend.run(pcm, phase(), linear, arena);
+        input_stage->encoder.run(phase(), Matrix<float>(residuals, {audio, hidden}), linear, arena, stream);
+        if (!readback.empty())
+            check(cudaMemcpyAsync(readback.data(), residuals.data(), readback.size_bytes(),
+                                  cudaMemcpyDeviceToHost, stream.get()));
+    }
+
+    void prepare_audio(std::span<const float> encoder, std::span<const float> pcm, std::span<float> readback) {
+        if (!pcm.empty()) encode(pcm, readback);
+        else check(cudaMemcpyAsync(residuals.data(), encoder.data(), encoder.size_bytes(),
+                                   cudaMemcpyHostToDevice, stream.get()));
         Matrix<BF> input(wide, {audio, hidden}), k(a, {audio, hidden}), v(b, {audio, hidden});
         to_bf16(Matrix<const float>(residuals, {audio, hidden}), input, stream);
         for (const auto& layer : blocks) {
@@ -358,9 +399,10 @@ struct Decoder::Impl {
         }
     }
 
-    Result run(const Request& r, Trace* trace, std::span<const int> forced) {
+    Result run(const Request& r, Trace* trace, std::span<const int> forced,
+               std::span<const float> pcm = {}, std::span<float> readback = {}) {
         if (publishing) throw std::logic_error("cannot reenter decoder during a preview callback");
-        validate(r, forced);
+        validate(r, forced, !pcm.empty());
         const int prompt = int(r.prompt.size());
         State host = start(prompt, r.budget, r.guard_repetition);
         const int limit = std::min(r.budget, sequence_limit - prompt);
@@ -387,7 +429,7 @@ struct Decoder::Impl {
             ids.upload(r.prompt, stream);
             if (!forced.empty()) forced_ids.upload(forced, stream);
             begin.record(stream);
-            prepare_audio(r.encoder);
+            prepare_audio(r.encoder, pcm, readback);
             while (host.stop == Stop::running) {
                 const int first = result.scheduled;
                 const int until = std::min(limit, first + r.poll);
@@ -480,8 +522,17 @@ Result Decoder::generate(const Request& r, Trace* trace, std::span<const int> fo
     return impl_->run(r, trace, forced);
 }
 
+Result Decoder::generate_audio(const Request& r, std::span<const float> pcm, std::span<float> readback) {
+    if (!impl_->input_stage) throw std::logic_error("audio input is disabled");
+    if (pcm.size() != window_samples || (!readback.empty() && readback.size() != audio * hidden) ||
+        !std::ranges::all_of(pcm, [](float x) { return std::isfinite(x); }))
+        throw std::invalid_argument("invalid PCM or embedding buffer");
+    return impl_->run(r, nullptr, {}, pcm, readback);
+}
+
 std::size_t Decoder::workspace_bytes() const {
-    return impl_->arena.capacity_bytes() + impl_->cache.size() * sizeof(BF) +
+    return (impl_->input_stage ? impl_->input_stage->frontend.table_bytes() : 0) +
+           impl_->arena.capacity_bytes() + impl_->cache.size() * sizeof(BF) +
            2 * capacity * sizeof(int) + sizeof(State) + (impl_->iterations ? sizeof(int) : 0);
 }
 } // namespace orpheus::inference

@@ -44,11 +44,14 @@ add_library(orpheus STATIC
     src/cuda/kernels/frontend.cu
     src/inference/policy.cpp
     src/inference/decoder.cpp
+    src/inference/window.cpp
+    src/audio/wav.cpp
     src/cuda/kernels/select.cu
     src/cuda/kernels/attention.cu
     src/cuda/kernels/pointwise.cu
     src/cuda/kernels/projection.cu)
-target_include_directories(orpheus PRIVATE src)
+target_include_directories(orpheus PUBLIC include PRIVATE src)
+target_compile_features(orpheus PUBLIC cxx_std_20)
 target_link_libraries(orpheus PRIVATE CUDA::cudart CUDA::cublas CUDA::cufft orpheus-format)
 
 function(orpheus_program target source)
@@ -57,7 +60,12 @@ function(orpheus_program target source)
     target_link_libraries(${target} PRIVATE orpheus CUDA::cudart)
 endfunction()
 
+add_executable(orpheus-window tools/window.cpp)
+target_link_libraries(orpheus-window PRIVATE orpheus nlohmann_json::nlohmann_json)
+
 if(BUILD_TESTING OR ORPHEUS_BUILD_BENCHMARKS)
+    orpheus_program(orpheus-audio-check benchmarks/native/audio.cpp)
+    target_link_libraries(orpheus-audio-check PRIVATE nlohmann_json::nlohmann_json)
     orpheus_program(orpheus-decoder benchmarks/native/decoder.cpp)
     orpheus_program(orpheus-graphs benchmarks/native/graphs.cpp)
     orpheus_program(orpheus-attention benchmarks/native/attention.cpp)
@@ -111,6 +119,10 @@ if(BUILD_TESTING)
     set(ORPHEUS_DECODER_FIXTURES "" CACHE PATH "Trace directory from tests/reference/decoder.py")
     set(ORPHEUS_AUDIO_FIXTURES "" CACHE PATH "Native audio references from tests/reference/m6_audio.py")
     orpheus_program(test_audio tests/audio.cpp)
+    orpheus_program(test_window tests/window.cpp)
+    target_include_directories(test_window PRIVATE benchmarks/native)
+    add_test(NAME window_contract COMMAND test_window)
+    set_tests_properties(window_contract PROPERTIES LABELS "cpu")
     target_include_directories(test_audio PRIVATE benchmarks/native)
     if(ORPHEUS_AUDIO_FIXTURES AND ORPHEUS_INT8_MODEL)
         add_test(NAME audio_reference COMMAND test_audio "${ORPHEUS_AUDIO_FIXTURES}" "${ORPHEUS_INT8_MODEL}")
@@ -125,6 +137,11 @@ if(BUILD_TESTING)
         set(${path_var} "" CACHE FILEPATH "Prepared ${mode} model for GPU round-trip test")
         if(${path_var})
             if(ORPHEUS_DECODER_FIXTURES)
+                if(ORPHEUS_AUDIO_FIXTURES)
+                    add_test(NAME window_${mode} COMMAND test_window "${${path_var}}" "${ORPHEUS_AUDIO_FIXTURES}"
+                             "${ORPHEUS_DECODER_FIXTURES}" "${mode}")
+                    set_tests_properties(window_${mode} PROPERTIES LABELS "gpu;reference" RESOURCE_LOCK gpu TIMEOUT 300)
+                endif()
                 add_test(NAME decoder_${mode} COMMAND orpheus-decoder --verify
                          "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
                 add_test(NAME graphs_${mode} COMMAND orpheus-graphs --verify
