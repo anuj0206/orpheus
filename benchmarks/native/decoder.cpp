@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <optional>
 #ifdef ORPHEUS_PROFILE_DECODER
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -22,6 +23,16 @@ using fixture::ids;
 using fixture::read;
 using fixture::require;
 using fixture::matching;
+
+int parse_poll(std::string_view value) {
+    if (value == "diagnostic") return poll_interval(Workload::diagnostic);
+    if (value == "interactive") return poll_interval(Workload::interactive);
+    if (value == "delayed") return poll_interval(Workload::delayed);
+    if (value == "offline") return poll_interval(Workload::offline);
+    for (int interval : poll_intervals)
+        if (value == std::to_string(interval)) return interval;
+    throw std::invalid_argument("expected diagnostic|interactive|delayed|offline or 1|2|4|8|16|32");
+}
 
 template<class T>
 json errors(std::span<const T> expected, std::span<const T> actual) {
@@ -237,7 +248,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
         }
     }
     if (!probe) {
-        for (int poll : {1, 4, 8}) {
+        for (int poll : poll_intervals) {
             r.poll = poll;
             const auto raw = poll == 1 ? free : decoder.generate(r);
             matching(free, raw);
@@ -304,6 +315,12 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
             catch (const std::invalid_argument&) { rejected = true; }
             require(rejected, "invalid prompt accepted");
         }
+        for (int invalid : {-1, 0, 3, 33}) {
+            bool rejected = false;
+            try { decoder.generate({encoder, prompt, 1, invalid}); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected, "invalid polling interval accepted");
+        }
         // Resume native selection inside a polling group and across a poll.
         auto guarded = Request::bulk(encoder, prompt);
         matching(free, decoder.generate(guarded, nullptr, std::span(choices).first(5)));
@@ -328,6 +345,11 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
         const auto loop = decoder.generate(guarded, nullptr, repeated);
         require(loop.stop == Stop::repetition && loop.complete == 3 && loop.steps == 11 &&
                 loop.scheduled == 12 && loop.tokens.size() == 11, "bad guarded prefix");
+        // A large poll may queue the entire budget but must preserve the same usable prefix.
+        guarded.poll = 32;
+        const auto queued = decoder.generate(guarded, nullptr, repeated);
+        matching(loop, queued);
+        require(queued.polls == 1 && queued.scheduled == guarded.budget, "poll exceeded budget");
         matching(free, decoder.generate(Request::bulk(encoder, prompt)));
         std::stop_source source;
         source.request_stop();
@@ -436,18 +458,26 @@ int main(int argc, char** argv) try {
     const bool suite = action == "--verify" || action == "--strict" || bench;
 #ifdef ORPHEUS_PROFILE_DECODER
     if (action == "--profile") {
-        if (argc != 5 || (std::string_view(argv[4]) != "1" && std::string_view(argv[4]) != "4" &&
-                          std::string_view(argv[4]) != "8"))
-            throw std::invalid_argument("usage: orpheus-decoder --profile MODEL WINDOW 1|4|8");
+        if (argc != 5)
+            throw std::invalid_argument("usage: orpheus-decoder --profile MODEL WINDOW POLL");
+        const int poll = parse_poll(argv[4]);
         auto model = std::make_shared<Model>(Model::load(argv[2]));
         Decoder decoder(model, {.preparation = GraphPreparation::disabled});
-        profile(decoder, precision_name(model->precision()), argv[3], argv[4][0] - '0');
+        profile(decoder, precision_name(model->precision()), argv[3], poll);
         return 0;
     }
 #endif
     if (!(windows && argc >= 4) && !(suite && argc == 4))
         throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench|--bench-bulk MODEL FIXTURE_DIR"
-                                    " or --generate|--compare|--diagnose MODEL WINDOW [WINDOW ...]");
+                                    " or --generate MODEL [--poll POLL] WINDOW [WINDOW ...]"
+                                    " or --compare|--diagnose MODEL WINDOW [WINDOW ...]");
+    int first_window = 3;
+    std::optional<int> poll;
+    if (action == "--generate" && std::string_view(argv[3]) == "--poll") {
+        if (argc < 6) throw std::invalid_argument("expected --poll POLL WINDOW [WINDOW ...]");
+        poll = parse_poll(argv[4]);
+        first_window = 5;
+    }
     bool exact = true;
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     const std::string mode = precision_name(model->precision());
@@ -457,7 +487,7 @@ int main(int argc, char** argv) try {
     Decoder decoder(model, options);
     if (windows) {
         bool incomplete = false;
-        for (int i = 3; i < argc; ++i) {
+        for (int i = first_window; i < argc; ++i) {
             const auto key = std::filesystem::path(argv[i]).stem().string();
             SafeFile file(argv[i]);
             if (action == "--compare" || diagnose) {
@@ -467,7 +497,9 @@ int main(int argc, char** argv) try {
             }
             const auto encoder = read<float>(file, "encoder", {1500, 768});
             const auto prompt = ids(file, "prompt");
-            const auto result = decoder.generate(Request::bulk(encoder, prompt));
+            auto request = Request::bulk(encoder, prompt);
+            if (poll) request.poll = *poll;
+            const auto result = decoder.generate(request);
             const json output{{"window", key},
                               {"precision", mode}, {"steps", result.steps}, {"stop", name(result.stop)},
                               {"complete", result.complete}, {"tokens", result.tokens}};

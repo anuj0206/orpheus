@@ -73,7 +73,7 @@ void verify(const std::shared_ptr<const Model>& model, const std::filesystem::pa
     const Window short_clip(dir, mode, "short-0"), long_clip(dir, mode, "long-1"), silence(dir, mode, "silence-0");
     for (const auto* window : {&short_clip, &long_clip, &silence}) {
         auto request = window->bulk();
-        for (int poll : {1, 4, 8}) {
+        for (int poll : poll_intervals) {
             request.poll = poll;
             compare(d, request);
         }
@@ -177,13 +177,13 @@ void check_replay(const std::shared_ptr<const Model>& model, const std::filesyst
     for (const std::string key : {"short-0", "long-1", "silence-0"}) {
         const Window clip(dir, mode, key);
         auto r = clip.bulk();
-        for (int poll : {4, 8}) {
+        for (int poll : poll_intervals) {
             r.poll = poll;
-            require(compare_group(r).grouped_launches > 0, "no grouped replay");
+            r.budget = poll < replay_group ? 8 : capacity;
+            const auto result = compare_group(r);
+            require((result.grouped_launches > 0) == (poll >= replay_group),
+                    "incorrect grouped replay for polling interval");
         }
-        r.poll = 1;
-        r.budget = 8;
-        require(compare_group(r).grouped_launches == 0, "crossed a poll boundary");
         r.poll = 4;
         r.budget = 11;
         require(compare_group(r).grouped_launches == 1, "incorrect budget tail");

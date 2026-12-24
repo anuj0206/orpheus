@@ -90,7 +90,7 @@ Preallocate one scratch arena per workspace for temporary tensors and library wo
 
 Write one explicit C++ implementation and keep eager execution available for validation and profiling. Start with one compute stream. Capture the single-token decoder step first, after validating eager generation. Keep the frontend, encoder and prefill eager initially. Both replay strategies read the current token, position, valid length and stop state from stable device storage.
 
-**M5.2 Q2 · Graph layout.** Build both configurations on the same replay path. Use C2 by default and keep C1 as an explicit benchmark control. The [first measurements](benchmarks/native/m5-graphs.md) use one token per launch to isolate layout costs. The choice of loop strategy remains open.
+**M5.2 Q2 · Graph layout.** Build both configurations on the same replay path. Use C2 by default and keep C1 as an explicit benchmark control. The [first measurements](benchmarks/native/m5-graphs.md) use one token per launch to isolate layout costs.
 
 - **C1, single graph.** Capture only the 4,096-position configuration. Let attention kernels bound work using the actual valid length.
 - **C2, default.** Capture graphs with self-attention capacities of 128, 256, 512, 1,024, 2,048 and 4,096 positions. Share the full KV allocation. Choose the smallest bucket covering the valid length including the new key, and mask unused positions. Track scheduled positions on the host so a group of queued steps can switch graphs at a boundary without an extra status read. Device stop checks still apply to every step.
@@ -118,9 +118,11 @@ An optional warmup call can finish preparing the remaining graphs before recordi
 
 **M3 review Q3 · Decoder control.** Use GPU-owned token, position, valid length, counts and stop/error state with CPU scheduling and periodic polling as the baseline. Keep the eager CPU policy oracle. In M5, compare repeated single-step replay with a bounded CUDA Graph WHILE loop using the same device state and stop policy. Return control on termination, bucket boundary or step budget. Also test running to termination within a single full-capacity graph if supported. Measure host launches, synchronization, total time, time to publish updates and cancellation delay before selecting a default.
 
-**M5.2 Q3 · Replay experiment.** The [A/B/C comparison](benchmarks/native/m5-replay.md) holds polling fixed and compares one token per graph with fixed groups of four and a GPU loop capped at four iterations. A remains the working default pending review. A GPU loop must have a launch-local limit independent of token progress, a condition check after every iteration and a host progress check at each poll. A missing EOS must never be enough to keep the loop running. Larger groups, full-window device loops, cancellation and first-update latency remain separate questions.
+**M5.2 Q3 · Replay experiment.** Keep A, one token per graph launch, as the default. The [A/B/C comparison](benchmarks/native/m5-replay.md) holds polling fixed and compares A with fixed groups of four and a GPU loop capped at four iterations. A GPU loop must have a launch-local limit independent of token progress, a condition check after every iteration and a host progress check at each poll. A missing EOS must never be enough to keep the loop running. Larger groups, full-window device loops, cancellation and first-update latency remain separate questions.
 
-**M4 review Q4 · Initial polling policy.** Check GPU status after every choice for diagnosis and every four choices for bulk generation. The GPU still checks stopping on every choice. Keep eight as a benchmark option. Revisit the intervals when graph replay is measured.
+**M5.2 Q4 · Graph ownership.** Each decoder owns its workspace, stream and graph executables. Keep captured pointers stable and share the immutable model across decoders.
+
+**M5.2 Q5 · CPU polling.** Use C, a [fixed interval per request](docs/decoder.md#polling-by-workload). Start with one choice for diagnostics, four for interactive use, eight for delayed transcription and sixteen for offline processing. Retain the existing raw and guarded defaults of one and four. The GPU checks each choice for termination. The CPU checks cancellation before submission and between groups. Publication of provisional events remains a separate session decision.
 
 **M3 review Q4 · Attention specialization.** Use the existing attention kernel for prefill and single-token decode throughout M4. In M5, develop separate CUDA implementations for the two workloads. Retain the M3 kernel as a correctness reference. Profile integrated prefill and decode separately, starting with tiled cross-attention prefill if it remains the largest cost.
 
@@ -185,7 +187,8 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 ## Decisions deferred until measurement
 
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
-- Which replay loop to use by default and which C2 bucket sizes to retain after attention specialization.
+- Which C2 bucket sizes to retain after attention specialization.
+- Whether to offer adaptive polling (Q5 option D). Compare fixed presets (C) with intervals adjusted to a target time between checks using measured decoder speed. Hold audio, model, graph configuration and token policy fixed. Verify equivalent output, then compare throughput, p95 and worst time between checks, cancellation delay and work queued past a stop across context lengths and GPUs.
 - How many windows it takes to recover the extra startup time of Full versus eager in complete file and live sessions.
 - Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
 - Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.

@@ -40,13 +40,35 @@ Decoder unrolled(model, {.replay = GraphReplay::unrolled}); // B
 Decoder bounded(model, {.replay = GraphReplay::bounded});   // C
 ~~~
 
-Both retain single-step graphs alongside their grouped graphs. A group needs four slots in the current poll interval, budget and attention bucket. The scheduler uses single steps for tails, bucket crossings and logit traces. Poll 1 always uses single steps. `grouped_launches` counts the four-slot subset of `replays`. In C the GPU may terminate the group early, so `scheduled` counts reserved slots and `steps` counts actual choices. The host checks for cancellation after each poll.
+Both retain single-step graphs alongside their grouped graphs. A group needs four slots in the current poll interval, budget and attention bucket. The scheduler uses single steps for tails, bucket crossings and logit traces. Polls of 1 or 2 always use single steps. `grouped_launches` counts the four-slot subset of `replays`. In C the GPU may terminate the group early, so `scheduled` counts reserved slots and `steps` counts actual choices. The host checks for cancellation after each poll.
 
 The native `--generate`, `--verify` and `--strict` commands use the C2 default. The original `--bench`, `--bench-bulk`, `--profile`, `--compare` and `--diagnose` commands preserve their eager baselines. For interleaved eager, C1 and C2 runs, use [the graph benchmark](../benchmarks/native/m5-graphs.md).
 
+## Polling by workload
+
+The CPU queues a fixed number of token choices, then reads GPU status and checks for cancellation. The first group includes the choice made during prefill. The GPU checks for a stop after every choice. A larger interval reduces CPU waits but can delay cancellation and leave more work queued after a stop. The interval stays fixed for one request. `generate` still returns one result at the end of the window.
+
+| Workload | Choices per check | Default use |
+| --- | ---: | --- |
+| `diagnostic` | 1 | Plain C++ request |
+| `interactive` | 4 | `Request::bulk` and `--generate` |
+| `delayed` | 8 | Opt in for delayed transcription |
+| `offline` | 16 | Opt in for offline processing |
+
+Select a preset per request or set `poll` directly to 1, 2, 4, 8, 16 or 32. The CLI accepts the same names or counts after the model path and applies the interval to all supplied windows.
+
+~~~cpp
+auto request = Request::bulk(encoder, prompt, Workload::delayed);
+auto result = decoder.generate(request);
+~~~
+
+~~~powershell
+& $decoder --generate build/piano-int8.safetensors --poll offline build/m4/int8-short-0.safetensors
+~~~
+
 ## Repetition guard
 
-`Request::bulk` enables the GPU guard and polls every four choices. The plain C++ request keeps the guard off and polls every choice for reference comparisons. `--generate` uses bulk mode. The benchmark and strict comparison use raw generation. The verification suite exercises both paths.
+`Request::bulk` and `--generate` enable the GPU guard even when the polling preset is `diagnostic`. The plain C++ request keeps the guard off for reference comparisons. The verification suite exercises both paths.
 
 The guard examines only the current continuation. It flags eight pedal openers in a row with no timestamps, or sixteen consecutive pedal/timestamp pairs spanning at most 250 ticks (2.5 seconds). An intervening note event breaks the run. These are provisional thresholds. The 24 labeled native runs had at most two consecutive pedal events between notes, while both 64-choice silence probes contained 32. Unusual real pedal activity can still trigger the guard.
 
@@ -54,7 +76,7 @@ On detection, the device sets `Stop::repetition` and prevents further sequence a
 
 ## Execution contract
 
-- `Decoder` owns one single-caller workspace and shares an immutable model. Keep the same CUDA device current. `generate` borrows host inputs until it returns and produces owned output. Polling options are 1, 4 and 8.
+- `Decoder` owns one single-caller workspace and shares an immutable model. Keep the same CUDA device current. `generate` borrows host inputs until it returns and produces owned output.
 - Every window rewrites cross KV for all six blocks and processes the entire prompt. Valid self KV length starts over, so stale storage is inaccessible. The last prefill row yields choice zero. Each further step appends the previous choice to the self cache, attends to its valid prefix and reuses the window's cross KV.
 - The GPU stores the sequence, position, logical length, choice count and stop reason. The position is also the valid self KV count before the next step. Queued steps after a stop can run scratch computations. They skip token and KV writes. The host observes cancellation between groups. The library drains its stream before returning.
 - A 72 MiB self cache and 26.37 MiB cross cache persist across calls. One arena holds FP32 residual and normalized rows, BF16 intermediates, logits, reusable INT8 unpack space and a dedicated cuBLAS workspace. Encoder staging shares temporary storage with decoder activations. The measured explicit workspace is 166.90 MiB including caches and control buffers. CUDA context, graph executables, library internals and host diagnostics are excluded.
@@ -86,7 +108,7 @@ $decoder = ".\build\native\release\orpheus-decoder.exe"
 & $decoder --bench build/piano-int8.safetensors build/m4
 ~~~
 
-The default `policy` test needs no model. The optional CTest runs use `--verify`. Clear `ORPHEUS_DECODER_FIXTURES` to disable them. The driver checks every upstream choice on identical logits using the independent CPU policy and the GPU. It then forces each reference prefix, compares six prefill block outputs and all raw next logits, and runs generation under all three polling schedules. The raw silence probe has a 64-choice budget. The guarded probe stops after 32 choices. Tests check reset after a poisoned encoder or repetition, invalid prompts, cancellation before submission, partial events and scheduled steps beyond a stop.
+The default `policy` test checks the presets without a model. The optional CTest runs use `--verify`. Clear `ORPHEUS_DECODER_FIXTURES` to disable them. The driver checks every upstream choice on identical logits using the independent CPU policy and the GPU. It then forces each reference prefix, compares six prefill block outputs and all raw next logits, and runs generation under all six polling intervals. The raw silence probe has a 64-choice budget. The guarded probe stops after 32 choices. Tests check reset after a poisoned encoder or repetition, invalid prompts and intervals, cancellation before submission, partial events and scheduled steps beyond a stop.
 
 These are numerical **regression bounds** for the M4 fixtures. They were set after observing the initial comparison and do not establish musical equivalence. Every element must be finite and both limits apply.
 

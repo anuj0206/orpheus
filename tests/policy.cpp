@@ -1,5 +1,5 @@
 #include "check.hpp"
-#include "inference/policy.hpp"
+#include "inference/decoder.hpp"
 #include "runtime/graph.hpp"
 #include <iostream>
 #include <limits>
@@ -9,6 +9,17 @@ using namespace orpheus::inference;
 using namespace orpheus::ops;
 
 int main() try {
+    const Request raw{};
+    REQUIRE(raw.poll == 1 && !raw.guard_repetition);
+    const auto bulk = Request::bulk({}, {});
+    REQUIRE(bulk.poll == 4 && bulk.guard_repetition);
+    for (auto [workload, interval] : {std::pair{Workload::diagnostic, 1}, {Workload::interactive, 4},
+                                      {Workload::delayed, 8}, {Workload::offline, 16}}) {
+        const auto request = Request::bulk({}, {}, workload);
+        REQUIRE(request.poll == interval && request.guard_repetition);
+    }
+    expect_error<std::invalid_argument>([] { poll_interval(static_cast<Workload>(-1)); });
+
     Stream stream;
     DeviceBuffer<BF> logits(vocabulary);
     DeviceBuffer<State> state(1);

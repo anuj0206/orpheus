@@ -64,9 +64,10 @@ int complete_events(std::span<const int> tokens) {
 }
 
 void validate(const Request& r, std::span<const int> forced) {
-    if (r.encoder.size() != audio * hidden || r.prompt.empty() || r.prompt.size() >= sequence_limit ||
-        (r.poll != 1 && r.poll != 4 && r.poll != 8))
-        throw std::invalid_argument("invalid encoder, prompt length or polling interval");
+    if (r.encoder.size() != audio * hidden || r.prompt.empty() || r.prompt.size() >= sequence_limit)
+        throw std::invalid_argument("invalid encoder or prompt length");
+    if (std::ranges::find(poll_intervals, r.poll) == poll_intervals.end())
+        throw std::invalid_argument("invalid polling interval");
     auto p = r.prompt;
     while (!p.empty() && ((p.front() >= 5 && p.front() <= 132) || p.front() == 391))
         p = p.subspan(1);

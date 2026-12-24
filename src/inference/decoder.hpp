@@ -3,6 +3,7 @@
 #include "inference/policy.hpp"
 #include <array>
 #include <memory>
+#include <stdexcept>
 #include <stop_token>
 
 namespace orpheus::inference {
@@ -18,17 +19,33 @@ struct DecoderOptions {
     GraphReplay replay = GraphReplay::single;
 };
 
+// Host status checks only. GPU selection still checks for a stop on every choice.
+enum class Workload { diagnostic, interactive, delayed, offline };
+inline constexpr std::array poll_intervals{1, 2, 4, 8, 16, 32};
+
+constexpr int poll_interval(Workload workload) {
+    switch (workload) {
+    case Workload::diagnostic: return 1;
+    case Workload::interactive: return 4;
+    case Workload::delayed: return 8;
+    case Workload::offline: return 16;
+    }
+    throw std::invalid_argument("unknown decoder workload");
+}
+
 // One synchronous window. Spans refer to host memory.
 struct Request {
     std::span<const float> encoder; // [1500,768]
     std::span<const int> prompt;    // held notes/pedal, BOS, musical history
     int budget = capacity;
-    int poll = 1;
+    int poll = poll_interval(Workload::diagnostic);
     std::stop_token cancel{};
     bool guard_repetition = false; // preserve unmodified reference traces by default
 
-    static Request bulk(std::span<const float> encoder, std::span<const int> prompt) {
-        return {.encoder = encoder, .prompt = prompt, .poll = 4, .guard_repetition = true};
+    static Request bulk(std::span<const float> encoder, std::span<const int> prompt,
+                        Workload workload = Workload::interactive) {
+        return {.encoder = encoder, .prompt = prompt, .poll = poll_interval(workload),
+                .guard_repetition = true};
     }
 };
 
