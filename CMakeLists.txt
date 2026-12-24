@@ -55,6 +55,7 @@ add_library(orpheus STATIC
     src/session/session.cpp
     src/session/timeline.cpp
     src/session/midi.cpp
+    src/audio/capture.cpp
     src/audio/input.cpp
     src/audio/miniaudio.cpp
     src/audio/wav.cpp
@@ -126,6 +127,9 @@ if(BUILD_TESTING)
     orpheus_test(attention tests/attention.cpp gpu)
     orpheus_test(policy tests/policy.cpp gpu)
     orpheus_program(test_input tests/input.cpp)
+    orpheus_program(test_capture tests/capture.cpp)
+    add_test(NAME capture COMMAND test_capture)
+    set_tests_properties(capture PROPERTIES LABELS "cpu" TIMEOUT 15)
     orpheus_program(test_session tests/session.cpp)
     add_test(NAME session COMMAND test_session)
     set_tests_properties(session PROPERTIES LABELS cpu)
