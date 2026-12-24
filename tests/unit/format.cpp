@@ -23,7 +23,13 @@ void malformed(const std::string& header, std::size_t bytes) {
 
 void test_format() {
     const std::string tensor = R"({"dtype":"F32","shape":[1],"data_offsets":[0,4]})";
+    malformed("", 0);
     malformed("{", 0);
+    malformed("{}" + std::string(1'048'575, ' '), 0); // one byte above the header limit
+    malformed(std::string("{}\0", 3), 0);
+    malformed(R"({"x":{"dtype":"F32","shape":[0],"data_offsets":[0,0]}})", 0);
+    malformed(R"({"x":{"dtype":"F16","shape":[2],"data_offsets":[0,4]}})", 4);
+    malformed(R"({"x":{"dtype":"I8","shape":[1],"data_offsets":[2,1]}})", 2);
     malformed("{\"x\":" + tensor + "}", 3);
     malformed("{\"x\":" + tensor + "}", 5);
     malformed("{\"x\":" + tensor + ",\"x\":" + tensor + "}", 4);
@@ -35,10 +41,45 @@ void test_format() {
     malformed(R"({"x":{"dtype":"BF16","dtype":"I8","shape":[1],"data_offsets":[0,1]}})", 1);
 }
 
+void test_round_trip() {
+    // File order differs from map order. A reader must use the stored offsets.
+    const auto path = "test-format-round-trip.safetensors";
+    REQUIRE(!std::filesystem::exists(path));
+    Index index;
+    index.metadata["purpose"] = "test";
+    index.append("z", {DType::i8, {2}});
+    index.append("a", {DType::bf16, {1, 2}});
+    {
+        std::ofstream out(path, std::ios::binary);
+        write_header(out, index);
+        out.write("ABCDEF", 6);
+        out.close();
+        REQUIRE(out.good());
+    }
+    {
+        SafeFile input(path);
+        REQUIRE(input.index().metadata == index.metadata && input.index().bytes == 6);
+        const auto& entry = input.index().tensors.at("a");
+        REQUIRE(entry.spec == index.tensors.at("a").spec && entry.offset == 2);
+        std::array<char, 4> actual{};
+        input.read(entry.offset, std::as_writable_bytes(std::span(actual)));
+        REQUIRE((actual == std::array{'C', 'D', 'E', 'F'}));
+        expect_error<std::runtime_error>([&] {
+            input.read(3, std::as_writable_bytes(std::span(actual)));
+        });
+        expect_error<std::runtime_error>([&] { input.read(std::dynamic_extent, {}); });
+    }
+    REQUIRE(std::filesystem::remove(path));
+}
+
 void test_schema() {
     auto source = source_schema();
     REQUIRE(source.tensors.size() == 168);
     REQUIRE(normalized_source(source).bytes == source.bytes);
+    Index prefixed;
+    for (const auto& [name, entry] : source.tensors)
+        prefixed.append("_orig_mod." + name, entry.spec);
+    REQUIRE(normalized_source(prefixed).tensors.size() == 168);
     expect_error<std::runtime_error>([&] { validate_prepared(source); });
     source.tensors.emplace("_orig_mod.encoder.conv1.weight", source.tensors.at("encoder.conv1.weight"));
     expect_error<std::runtime_error>([&] { normalized_source(source); });
@@ -77,6 +118,8 @@ void test_quantization() {
     x[1] = std::numeric_limits<float>::quiet_NaN();
     expect_error<std::runtime_error>([&] { quantize(x, q, scales); });
     expect_error<std::runtime_error>([&] { bf16_bits(x[1]); });
+    REQUIRE(bf16_bits(-0.f) == 0x8000);
+    expect_error<std::overflow_error>([] { bf16_bits(std::numeric_limits<float>::max()); });
 }
 
 void test_payload() {
@@ -104,6 +147,7 @@ void test_payload() {
 
 int main() try {
     test_format();
+    test_round_trip();
     test_schema();
     test_quantization();
     test_payload();

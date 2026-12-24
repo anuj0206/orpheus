@@ -43,4 +43,18 @@ The initial benchmark times 16 MiB device fills, excluding setup, warmup and res
 
 Use [the M3 reference harness](decoder-ops.md) for individual CUDA operations. The default `ops` test uses synthetic inputs without any checkpoint. The optional `ops_reference` test and `orpheus-bench --ops` use the same per-operation comparisons against a saved PyTorch fixture.
 
-The [M4 decoder](decoder.md) adds a checkpoint-free `policy` test and two optional reference tests. Use `orpheus-decoder` for saved-window generation, strict comparison and integrated timings.
+The [M4 decoder](decoder.md) adds checkpoint-free `policy` and `attention` tests, two optional generation tests and an optional replay of real attention inputs. Use `orpheus-decoder` for saved-window generation, strict comparison and integrated timings.
+
+## Attention checks
+
+The default `attention` test compares causal and cross-attention to an independent FP64 calculation over the original QKV rows. The elementwise tolerance is `1e-5 + 0.004 * abs(reference)`. It covers lengths from 1 through 4096, NaNs beyond the valid prefix, stale cache contents after rewind, different K/V head strides, a suffix prefill, and inactive positions. It requires bit-equivalent numerical values for each row of 439-token prefill versus cached one-token attention.
+
+For model-derived inputs, first generate the [M4 reference and validation probes](decoder.md#diagnose-individual-validation-failures). In the research environment run `python tests/reference/attention.py`. This replays the upstream prefix to the first divergent choice in four windows, checks the exact stored logits, then saves the queries, valid keys and values, and upstream output for all six layers. In the Windows developer shell run
+
+~~~powershell
+cmake --preset release "-DORPHEUS_ATTENTION_FIXTURE:FILEPATH=$PWD/build/m4-attention.safetensors"
+cmake --build --preset release
+ctest --preset release -R attention -V
+~~~
+
+The optional test applies the [M3 BF16 tolerance](decoder-ops.md#verification) to identical attention inputs. The remaining self-cache capacity is poisoned. Clear `ORPHEUS_ATTENTION_FIXTURE` to disable it.

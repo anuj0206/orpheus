@@ -60,7 +60,7 @@ The session may skip inference only when no note is active, the pedal is up and 
 
 1. **Exact silence.** Before running the frontend, bypass an idle window when all valid PCM samples are zero. Check the whole window so padding or a quiet tail cannot hide earlier music.
 2. **Microphone inactivity.** For streaming, monitor audio activity on the session worker. Keep a rolling buffer while idle and include audio from before wake-up so the first quiet attack survives. Tune the detector on room noise, soft notes and decays.
-3. **Repetitive output.** Detect runaway generation on the GPU, including repeated pedal messages with little timestamp progress. Stop and flag the affected window for recovery. Preserve complete events and unresolved state. Keep the raw reference path available with the guard disabled.
+3. **Repetitive output.** The [M4 bulk decoder](docs/decoder.md#repetition-guard) flags pedal loops on the GPU and withholds the suspect suffix from the usable prefix. Keep raw reference generation available. The future session layer must preserve unresolved state and handle recovery.
 
 Test each safeguard separately against [the silence and partial-window failures](benchmarks/experiment1.md). Measure work skipped and false stops. Check for missed soft attacks, lost note endings, stuck notes and dropped pedal changes, including genuine repeated pedaling. Choose thresholds from these tests.
 
