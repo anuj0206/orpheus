@@ -4,7 +4,7 @@ Orpheus is the native inference engine. Aria-AMT is the upstream transcription m
 
 ## First release
 
-Ship a Windows x64 command-line program that turns a WAV file into a piano MIDI file on one NVIDIA GPU. Start with piano-medium-double-1.0, batch one, and the RTX 4050 Laptop GPU. A musician should eventually be able to use a desktop app without installing Python, WSL or a development toolkit.
+Ship a Windows x64 command-line program that turns a [WAV, FLAC or MP3 recording](docs/m7.md) into a piano MIDI file on one NVIDIA GPU. Start with piano-medium-double-1.0, batch one, and the RTX 4050 Laptop GPU. A musician should eventually be able to use a desktop app without installing Python, WSL or a development toolkit.
 
 | Decision | Rationale | Revisit when |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ This is a product choice. A Linux-first server would prioritize deployment and b
 ## Boundaries and ownership
 
 ```text
-WAV reader now                         replay clock / WASAPI later
+WAV / FLAC / MP3 reader                replay clock / WASAPI later
       |                                            |
       +------------ mono float PCM at 16 kHz ------+
                              |
@@ -43,7 +43,7 @@ Session output -> committed events -> MIDI writer
 | Model | Checkpoint schema, packed weights, scales, device identity | Model unload |
 | Workspace | Nonblocking stream, library handles, FFT plans, scratch, encoded audio, KV storage, token buffers and status | Reuse allocations across requests. Invalidate logical contents on new audio. |
 | Session | Audio history, absolute sample positions, previous musical events, prompt, revisions, committed frontier | New recording, seek or explicit discontinuity |
-| Adapter | WAV conversion, microphone buffers, replay clock or MIDI serialization | Device or file lifetime |
+| Adapter | Audio file decoding and conversion, microphone buffers, replay clock or MIDI serialization | Device or file lifetime |
 
 One workspace handles one call at a time. A session must not store device pointers. The engine retains the model until outstanding device work completes. A future second stream gets its own workspace. Keep scheduling out of model code.
 
