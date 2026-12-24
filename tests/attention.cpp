@@ -181,11 +181,16 @@ int main(int argc, char** argv) try {
     for (const int n : {1, 15, 63, 64, 65, 129, 1500}) {
         const auto kc = keys.slice<1>(0, n), vc = values.slice<1>(0, n);
         write_kv(k.slice<0>(0, n), v.slice<0>(0, n), kc, vc, stream);
-        for (auto mode : {MultiRow::simt, MultiRow::compensated}) {
-            const int m = n == 1 ? 2 : 67;
+        const int m = n == 1 ? 2 : 67;
+        attention(Attention::cross, q.slice<0>(0, m), kc, vc, out.slice<0>(0, m), stream);
+        read(m);
+        const auto native = result;
+        for (auto mode : {MultiRow::simt, MultiRow::compensated, MultiRow::ordered}) {
             attention(Attention::cross, q.slice<0>(0, m), kc, vc, out.slice<0>(0, m),
                       stream, nullptr, {}, {}, Rounding::standard, mode);
             read(m);
+            if (mode == MultiRow::ordered)
+                REQUIRE(!std::memcmp(result.data(), native.data(), m*channels*sizeof(BF)));
             for (int i = 0; i < m; ++i) ref.verify(i, n, result.data()+i*channels);
         }
     }

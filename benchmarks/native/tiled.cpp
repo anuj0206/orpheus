@@ -18,7 +18,8 @@ struct Trial {
     MultiRow mode;
 };
 constexpr Trial trials[] = {{"reference",MultiRow::reference}, {"simt",MultiRow::simt},
-                            {"tensor",MultiRow::tensor}, {"compensated",MultiRow::compensated}};
+                            {"tensor",MultiRow::tensor}, {"compensated",MultiRow::compensated},
+                            {"ordered",MultiRow::ordered}};
 constexpr int count = int(std::size(trials));
 
 template<class T>

@@ -64,6 +64,107 @@ __global__ void simt_attention(Input x) {
     }
 }
 
+// Parity path. Keep four full score rows on chip, so the softmax can use
+// the global peak from the start. Match the original 256-way reduction
+// tree, finishing its last five levels with one warp per query.
+template<bool maximum>
+__device__ void ordered_reduce(float (&s)[4][256], float (&a)[4]) {
+    const int t = threadIdx.x;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) s[i][t] = a[i];
+    __syncthreads();
+    if (t < 128) {
+        const int r = t/32, l = t%32;
+        float part[8];
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) part[i] = s[r][l + 32*i];
+        #pragma unroll
+        for (int step = 4; step; step >>= 1) {
+            #pragma unroll
+            for (int i = 0; i < step; ++i)
+                part[i] = maximum ? fmaxf(part[i],part[i+step]) : part[i] + part[i+step];
+        }
+        float v = part[0];
+        #pragma unroll
+        for (int step = 16; step; step >>= 1) {
+            const float other = __shfl_down_sync(0xffffffff, v, step);
+            v = maximum ? fmaxf(v,other) : v + other;
+        }
+        if (!l) s[r][0] = v;
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) a[i] = s[i][0];
+    __syncthreads();
+}
+
+__global__ void ordered_rows(Input x) {
+    __shared__ float scores[4][1500];
+    __shared__ union {
+        float key[width][tile+1];
+        float partial[4][256];
+    } sm;
+    const int t = threadIdx.x, h = blockIdx.y, start = 4*blockIdx.x;
+    const int r = t/width, col = t%width;
+    float query[width];
+    #pragma unroll
+    for (int i = 0; i < width; ++i)
+        query[i] = start+r < x.nq ? float(x.q[(start+r)*x.qr + h*width+i]) : 0.f;
+    for (int base = 0; base < x.nk; base += tile) {
+        // Transpose a tile once. Adjacent threads now own adjacent scores.
+        #pragma unroll
+        for (int i = 0; i < tile; i += 4) {
+            const int pos = base+i+r;
+            sm.key[col][i+r] = pos < x.nk ? float(x.k[h*x.kh + pos*width + col]) : 0.f;
+        }
+        __syncthreads();
+        float a[32];
+        #pragma unroll
+        for (int i = 0; i < 32; ++i)
+            a[i] = query[i]*sm.key[i][col] + query[i+32]*sm.key[i+32][col];
+        #pragma unroll
+        for (int step = 16; step; step >>= 1) {
+            #pragma unroll
+            for (int i = 0; i < step; ++i) a[i] += a[i+step];
+        }
+        if (base+col < x.nk) scores[r][base+col] = a[0]*0.125f;
+        __syncthreads();
+    }
+    float peak[4], total[4]{};
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) peak[i] = -CUDART_INF_F;
+    for (int j = t; j < x.nk; j += 256) {
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) peak[i] = fmaxf(peak[i],scores[i][j]);
+    }
+    ordered_reduce<true>(sm.partial,peak);
+    for (int j = t; j < x.nk; j += 256) {
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const float p = expf(scores[i][j]-peak[i]);
+            scores[i][j] = p;
+            total[i] += p;
+        }
+    }
+    ordered_reduce<false>(sm.partial,total);
+    float sums[4]{};
+    #pragma unroll 4
+    for (int j = r; j < x.nk; j += 4) {
+        const float v = float(x.v[h*x.vh + j*width + col]);
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) sums[i] += scores[i][j]*v;
+    }
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) sm.partial[i][t] = sums[i];
+    __syncthreads();
+    if (start+r < x.nq) {
+        float sum = sm.partial[r][col];
+        #pragma unroll
+        for (int j = 1; j < 4; ++j) sum += sm.partial[r][j*width+col];
+        x.out[(start+r)*channels+h*width+col] = __float2bfloat16_rn(sum/total[r]);
+    }
+}
+
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 // Warp MMA m16n8k16. Each lane owns two adjacent columns in two rows
 // separated by eight. Keep the four FP32 accumulators in this layout.
@@ -166,6 +267,9 @@ __global__ void tensor_attention(Input x) {
         }
         // The score fragments already have A's register layout. In the
         // compensated variant, also multiply the BF16 residual of each weight.
+        // Avoid repeatedly accumulating small corrections into an already
+        // large MMA accumulator. Merge a tile into the running FP32 sum once.
+        Fragment subtotal[8]{};
         #pragma unroll
         for (int d = 0; d < 4; ++d) {
             U high[4], low[4];
@@ -180,8 +284,20 @@ __global__ void tensor_attention(Input x) {
             #pragma unroll
             for (int j = 0; j < 8; ++j) {
                 const auto b = fragment_b<true>(v+(16*d+lane%16)*pitch + j*8);
-                mma(out[j], high, b);
-                if constexpr (compensate) mma(out[j], low, b);
+                if constexpr (compensate) {
+                    mma(subtotal[j], high, b);
+                    mma(subtotal[j], low, b);
+                } else mma(out[j], high, b);
+            }
+        }
+        if constexpr (compensate) {
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                #pragma unroll
+                for (int r = 0; r < 2; ++r) {
+                    #pragma unroll
+                    for (int i = 0; i < 2; ++i) out[j].z[r][i] += subtotal[j].z[r][i];
+                }
             }
         }
         __syncthreads();
@@ -211,7 +327,9 @@ void tiled_attention(MultiRow mode, Matrix<const BF> q, Cache<const BF> keys,
     const Input x{q.data(),keys.data(),values.data(),out.data(),int(q.extent(0)),int(keys.extent(1)),
                   int(q.stride(0)),int(keys.stride(0)),int(values.stride(0))};
     const dim3 grid((x.nq + rows-1)/rows, 12);
-    if (mode == MultiRow::simt) {
+    if (mode == MultiRow::ordered) {
+        ordered_rows<<<dim3((x.nq+3)/4,12),256,0,stream.get()>>>(x);
+    } else if (mode == MultiRow::simt) {
         simt_attention<<<grid,rows,0,stream.get()>>>(x);
     } else {
         cudaFuncAttributes attr{};

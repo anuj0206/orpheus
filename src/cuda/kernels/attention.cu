@@ -406,9 +406,10 @@ void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<c
                     "invalid attention launch or insufficient split storage");
     if (multi != MultiRow::reference && !causal && q.extent(0) > 1 && rounding == Rounding::standard) {
         detail::require(multi == MultiRow::simt || multi == MultiRow::tensor ||
-                        multi == MultiRow::compensated, "invalid multi-row mode");
+                        multi == MultiRow::compensated || multi == MultiRow::ordered, "invalid multi-row mode");
         auto aligned = [](const BF* p) { return std::uintptr_t(p) % 16 == 0; };
-        if (aligned(keys.data()) && aligned(values.data()) && aligned(q.data()) &&
+        if ((multi != MultiRow::ordered || count <= 1500) &&
+            aligned(keys.data()) && aligned(values.data()) && aligned(q.data()) &&
             q.stride(0) % 8 == 0 && keys.stride(0) % 8 == 0 && values.stride(0) % 8 == 0)
             return detail::tiled_attention(multi, q, keys, values, out, stream);
     }
