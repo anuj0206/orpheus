@@ -60,6 +60,7 @@ add_library(orpheus STATIC
     src/audio/wav.cpp
     src/cuda/kernels/select.cu
     src/cuda/kernels/attention.cu
+    src/cuda/kernels/tiled.cu
     src/cuda/kernels/pointwise.cu
     src/cuda/kernels/projection.cu)
 target_include_directories(orpheus PUBLIC include PRIVATE src ${miniaudio_SOURCE_DIR})
@@ -192,6 +193,8 @@ if(BUILD_TESTING)
 endif()
 
 if(ORPHEUS_BUILD_BENCHMARKS)
+    orpheus_program(orpheus-tiled benchmarks/native/tiled.cpp)
+    target_link_libraries(orpheus-tiled PRIVATE nlohmann_json::nlohmann_json)
     orpheus_program(orpheus-pipeline benchmarks/native/pipeline.cpp)
     target_link_libraries(orpheus-pipeline PRIVATE nlohmann_json::nlohmann_json)
     if(ORPHEUS_PROFILE_DECODER)

@@ -76,9 +76,16 @@ struct AttentionConfig {
 };
 // Numerical probes only. encoder_128 is restricted to full unmasked encoder inputs.
 enum class Rounding { standard, tiled_prefill, scaled, normalized, scaled_normalized, encoder_128 };
+// Opt-in only for multi-row, unmasked attention. Single-token graph plans stay independent.
+enum class MultiRow { reference, simt, tensor, compensated };
 
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
                Matrix<BF> out, const Stream& stream, const int* device_position = nullptr,
                AttentionConfig config = {}, std::span<float> scratch = {},
-               Rounding rounding = Rounding::standard);
+               Rounding rounding = Rounding::standard, MultiRow multi = MultiRow::reference);
+
+namespace detail {
+void tiled_attention(MultiRow mode, Matrix<const BF> q, Cache<const BF> keys,
+                     Cache<const BF> values, Matrix<BF> out, const Stream& stream);
+}
 } // namespace orpheus::ops

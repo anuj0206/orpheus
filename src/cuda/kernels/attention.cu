@@ -391,7 +391,7 @@ void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> 
 
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
                Matrix<BF> out, const Stream& stream, const int* position,
-               AttentionConfig config, std::span<float> scratch, Rounding rounding) {
+               AttentionConfig config, std::span<float> scratch, Rounding rounding, MultiRow multi) {
     validate_rows(q);
     validate_cache(keys);
     validate_cache(values);
@@ -404,6 +404,14 @@ void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<c
                     "invalid attention lengths or output shape");
     detail::require(config.valid() && scratch.size() >= config.scratch_floats(count),
                     "invalid attention launch or insufficient split storage");
+    if (multi != MultiRow::reference && !causal && q.extent(0) > 1 && rounding == Rounding::standard) {
+        detail::require(multi == MultiRow::simt || multi == MultiRow::tensor ||
+                        multi == MultiRow::compensated, "invalid multi-row mode");
+        auto aligned = [](const BF* p) { return std::uintptr_t(p) % 16 == 0; };
+        if (aligned(keys.data()) && aligned(values.data()) && aligned(q.data()) &&
+            q.stride(0) % 8 == 0 && keys.stride(0) % 8 == 0 && values.stride(0) % 8 == 0)
+            return detail::tiled_attention(multi, q, keys, values, out, stream);
+    }
     if (rounding == Rounding::encoder_128) {
         detail::require(!causal && count == 1500 && q.extent(0) == count && !config.threads,
                         "expected full encoder attention for rounding probe");

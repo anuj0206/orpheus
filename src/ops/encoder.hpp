@@ -8,6 +8,7 @@ struct EncoderProbe {
     bool reverse_tiles = false;
     bool welford = false;
     CudaEvent* convolved{};
+    MultiRow attention = MultiRow::reference;
 };
 
 // Views borrow the model. The caller owns one stream, cuBLAS and scratch.

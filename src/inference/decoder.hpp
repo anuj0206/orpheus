@@ -33,6 +33,8 @@ struct DecoderOptions {
     bool tile_prefill = false;
     ops::Rounding step_rounding = ops::Rounding::standard;
     bool audio_input = false;
+    ops::MultiRow encoder_attention = ops::MultiRow::reference;
+    ops::MultiRow prompt_cross = ops::MultiRow::reference;
     AttentionPlan resolve_attention(const DeviceProfile& device) const;
 };
 

@@ -100,7 +100,7 @@ void Encoder::run(Matrix<const float> features, Matrix<float> x, const Linear& l
         write_kv(k, v, keys, values, stream);
         // The cross mode is the general unmasked multi-query kernel.
         attention(Attention::cross, q, keys, values, context, stream, nullptr, {}, {},
-                  probe.reverse_tiles ? Rounding::encoder_128 : Rounding::standard);
+                  probe.reverse_tiles ? Rounding::encoder_128 : Rounding::standard, probe.attention);
         if (&block == &w.blocks.front()) snapshot(trace, stream, "attention", context);
         linear.project(block.out, context, q);
         rounded_add(x, q, x, stream);

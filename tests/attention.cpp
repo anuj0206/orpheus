@@ -176,6 +176,21 @@ int main(int argc, char** argv) try {
     };
     poison(kb);
     poison(vb);
+    // Padded cache strides, ragged key/query tiles and changing online maxima.
+    // Use the same FP64 limits as the original for both precision-preserving modes.
+    for (const int n : {1, 15, 63, 64, 65, 129, 1500}) {
+        const auto kc = keys.slice<1>(0, n), vc = values.slice<1>(0, n);
+        write_kv(k.slice<0>(0, n), v.slice<0>(0, n), kc, vc, stream);
+        for (auto mode : {MultiRow::simt, MultiRow::compensated}) {
+            const int m = n == 1 ? 2 : 67;
+            attention(Attention::cross, q.slice<0>(0, m), kc, vc, out.slice<0>(0, m),
+                      stream, nullptr, {}, {}, Rounding::standard, mode);
+            read(m);
+            for (int i = 0; i < m; ++i) ref.verify(i, n, result.data()+i*channels);
+        }
+    }
+    poison(kb);
+    poison(vb);
     int filled = 0;
     for (int n : positions) {
         // Fill the gap in bulk, then append just the last key using a device

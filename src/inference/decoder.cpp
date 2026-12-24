@@ -247,7 +247,8 @@ struct Decoder::Impl {
         input_stage->frontend.run(pcm, phase(), linear, arena);
         if (profile) profile->features.record(stream);
         input_stage->encoder.run(phase(), Matrix<float>(residuals, {audio, hidden}), linear, arena, stream,
-                                 {}, {.convolved = profile ? &profile->convolved : nullptr});
+                                 {}, {.convolved = profile ? &profile->convolved : nullptr,
+                                      .attention = options.encoder_attention});
         if (profile) profile->encoded.record(stream);
         if (!readback.empty())
             check(cudaMemcpyAsync(readback.data(), residuals.data(), readback.size_bytes(),
@@ -292,7 +293,7 @@ struct Decoder::Impl {
         attention(Attention::cross, query, layer.cross_k, layer.cross_v, attended, stream, nullptr,
                   position ? attention_plan.cross : AttentionConfig{}, attention_scratch,
                   !position && n == 1 && options.tile_prefill ? Rounding::tiled_prefill :
-                  n == 1 ? options.step_rounding : Rounding::standard);
+                  n == 1 ? options.step_rounding : Rounding::standard, options.prompt_cross);
         linear.project(layer.cross_out, attended, temp);
         residual(x, temp, x, stream);
 
