@@ -14,6 +14,12 @@ constexpr int positions[] = {1, 2, 7, 8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 12
                              255, 256, 257, 439, 511, 512, 513, 1023, 1024, 1025,
                              1499, 1500, 1501, 2047, 2048, 2049, 4095, 4096};
 
+constexpr AttentionConfig variants[]{
+    {128, 1}, {128, 2}, {128, 4}, {128, 8}, {128, 16},
+    {256, 1}, {256, 2}, {256, 4}, {256, 8}, {256, 16}
+};
+constexpr auto scratch_size = AttentionConfig{256, 16}.scratch_floats();
+
 struct Reference {
     // Independent source layout. Compute from the original packed rows, never
     // from the device cache or its strides. Each head uses FP64 throughout.
@@ -59,6 +65,7 @@ struct Reference {
 void replay(const char* path) {
     SafeFile file(path);
     Stream stream;
+    DeviceBuffer<float> scratch(scratch_size);
     DeviceBuffer<BF> keys(capacity * channels), values(capacity * channels);
     DeviceBuffer<BF> k(capacity * channels), v(capacity * channels), q(channels), y(channels);
     DeviceBuffer<int> position(1);
@@ -91,20 +98,26 @@ void replay(const char* path) {
         check(cudaMemsetAsync(values.data(), 0xff, values.span().size_bytes(), stream.get()));
         write_kv(Matrix<BF>(k.span(), {n, channels}), Matrix<BF>(v.span(), {n, channels}),
                  kc.slice<1>(0, n), vc.slice<1>(0, n), stream);
-        attention(self ? Attention::causal : Attention::cross, Matrix<BF>(q.span(), {1, channels}),
-                  kc, vc, Matrix<BF>(y.span(), {1, channels}), stream, self ? position.data() : nullptr);
-        y.download(actual, stream);
-        stream.synchronize();
-        int changed = 0;
-        float peak = 0;
-        for (int i = 0; i < channels; ++i) {
-            const float reference = float(expected[i]);
-            const float delta = std::abs(float(actual[i]) - reference);
-            REQUIRE(std::isfinite(delta) && delta <= 1e-4f + .008f * std::abs(reference));
-            peak = std::max(peak, delta);
-            changed += delta != 0;
-        }
-        std::cout << base << " n=" << n << " changed=" << changed << " max_abs=" << peak << '\n';
+        auto verify = [&](AttentionConfig config) {
+            attention(self ? Attention::causal : Attention::cross, Matrix<BF>(q.span(), {1, channels}),
+                      kc, vc, Matrix<BF>(y.span(), {1, channels}), stream, self ? position.data() : nullptr,
+                      config, scratch.span());
+            y.download(actual, stream);
+            stream.synchronize();
+            int changed = 0;
+            float peak = 0;
+            for (int i = 0; i < channels; ++i) {
+                const float reference = float(expected[i]);
+                const float delta = std::abs(float(actual[i]) - reference);
+                REQUIRE(std::isfinite(delta) && delta <= 1e-4f + .008f * std::abs(reference));
+                peak = std::max(peak, delta);
+                changed += delta != 0;
+            }
+            if (!config.threads)
+                std::cout << base << " n=" << n << " changed=" << changed << " max_abs=" << peak << '\n';
+        };
+        verify({});
+        for (auto config : variants) verify(config);
         ++checked;
     }
     REQUIRE(checked == 4 * 6 * 2);
@@ -125,6 +138,7 @@ int main(int argc, char** argv) try {
     DeviceBuffer<BF> data(input.size()), kb(capacity * channels), vb(capacity * channels);
     DeviceBuffer<BF> y(439 * channels);
     DeviceBuffer<int> index(1);
+    DeviceBuffer<float> scratch(scratch_size);
     data.upload(input, stream);
     Matrix<BF> rows(data.span(), {capacity, packed}), out(y.span(), {439, channels});
     auto q = rows.slice<1>(0, channels), k = rows.slice<1>(channels, channels);
@@ -156,7 +170,12 @@ int main(int argc, char** argv) try {
         attention(Attention::causal, query, keys, values, out.slice<0>(0, 1), stream, index.data());
         attention(Attention::causal, query, keys.slice<1>(0, n), values.slice<1>(0, n),
                   out.slice<0>(1, 1), stream);
-        read(2);
+        int count = 2;
+        for (auto config : variants)
+            attention(Attention::causal, query, keys, values, out.slice<0>(count++, 1), stream,
+                      index.data(), config, scratch.span());
+        read(count);
+        for (int i = 2; i < count; ++i) ref.verify(last, n, result.data() + i * channels);
         ref.verify(last, n, result.data());
         for (int i = 0; i < channels; ++i) REQUIRE(float(result[i]) == float(result[i + channels]));
         filled = n;
@@ -179,6 +198,13 @@ int main(int argc, char** argv) try {
     read(prompt);
     for (int i = 0; i < prompt * channels; ++i) REQUIRE(float(result[i]) == float(prefill[i]));
 
+    for (auto config : variants) {
+        attention(Attention::causal, q.slice<0>(prompt - 1, 1), keys, values, out.slice<0>(0, 1),
+                  stream, index.data(), config, scratch.span());
+        read(1);
+        ref.verify(prompt - 1, prompt, result.data());
+    }
+
     // Multi-query suffix after a long prefix, ending at the final physical slot.
     constexpr int suffix = 5;
     attention(Attention::causal, q.slice<0>(capacity - suffix, suffix), keys, values,
@@ -198,13 +224,36 @@ int main(int argc, char** argv) try {
     for (int i : {0, 1, 127, 256, 438}) ref.verify(i, 1500, result.data() + i * channels);
 
     auto query = q.slice<0>(0, 1), dest = out.slice<0>(0, 1);
+    for (auto config : variants) {
+        attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, config, scratch.span());
+        read(1);
+        ref.verify(0, 1500, result.data());
+    }
+    // A misaligned query must fall back without violating the paired-load contract.
+    DeviceBuffer<BF> shifted(channels + 1);
+    shifted.upload(std::span(input).first(channels), stream, 1);
+    attention(Attention::cross, Matrix<BF>(shifted.span().subspan(1), {1, channels}),
+              cross_k, cross_v, dest, stream, nullptr, {256, 16}, scratch.span());
+    read(1);
+    ref.verify(0, 1500, result.data());
+    expect_error<std::invalid_argument>([&] {
+        attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, {256, 16},
+                  scratch.span().first(scratch_size - 1));
+    });
+    expect_error<std::invalid_argument>([&] {
+        attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, {128, 3}, scratch.span());
+    });
     for (int inactive : {-1, capacity}) {
         poison(y);
         index.upload({&inactive, 1}, stream);
         write_kv(k.slice<0>(0, 1), v.slice<0>(0, 1), keys, values, stream, index.data());
         attention(Attention::causal, query, keys, values, dest, stream, index.data());
-        read(1);
-        for (int c = 0; c < channels; ++c) REQUIRE(float(result[c]) == 0);
+        int count = 1;
+        for (auto config : variants)
+            attention(Attention::causal, query, keys, values, out.slice<0>(count++, 1), stream,
+                      index.data(), config, scratch.span());
+        read(count);
+        for (int c = 0; c < count * channels; ++c) REQUIRE(float(result[c]) == 0);
     }
     expect_error<std::invalid_argument>([&] {
         attention(Attention::cross, query, cross_k, cross_v, dest, stream, index.data());

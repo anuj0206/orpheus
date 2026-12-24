@@ -48,6 +48,21 @@ private:
 void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> values,
               const Stream& stream, const int* device_position = nullptr);
 enum class Attention { causal, cross };
+
+// Zero threads selects the original general-purpose implementation.
+struct AttentionConfig {
+    int threads = 0;
+    int splits = 1;
+    constexpr bool valid() const {
+        if (!threads) return splits == 1;
+        return (threads == 128 || threads == 256) &&
+               (splits == 1 || splits == 2 || splits == 4 || splits == 8 || splits == 16);
+    }
+    constexpr std::size_t scratch_floats() const {
+        return splits > 1 ? 12 * 66 * std::size_t(splits) : 0;
+    }
+};
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
-               Matrix<BF> out, const Stream& stream, const int* device_position = nullptr);
+               Matrix<BF> out, const Stream& stream, const int* device_position = nullptr,
+               AttentionConfig config = {}, std::span<float> scratch = {});
 } // namespace orpheus::ops

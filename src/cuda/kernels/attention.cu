@@ -1,5 +1,6 @@
 #include "ops/validate.hpp"
 #include <math_constants.h>
+#include <cstdint>
 
 namespace orpheus::ops {
 namespace {
@@ -104,6 +105,135 @@ __global__ void attention_kernel(const BF* q, int qr, const BF* keys, int kh,
         out[(row * heads + head) * width + t] = __float2bfloat16_rn(sum / total);
     }
 }
+
+// A warp owns one position at a time. Each lane reads two of its 64 channels.
+__device__ float2 pair_at(const BF* p) {
+    return __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(p));
+}
+
+__device__ float warp_sum(float x) {
+    for (int offset = 16; offset; offset >>= 1)
+        x += __shfl_down_sync(0xffffffff, x, offset);
+    return x;
+}
+
+// Scratch planes are [head, split, 64] weighted sums, then peak and mass
+// for each chunk. Idle chunks have zero mass and cannot affect the merge.
+template<int block, bool split>
+__global__ void decode_kernel(const BF* q, const BF* keys, int kh, const BF* values, int vh,
+                              BF* out, int capacity, const int* position, float* scratch) {
+    constexpr int warps = block / 32;
+    extern __shared__ float scores[];
+    __shared__ float peaks[warps], weights[warps], sums[warps][width];
+    const int t = threadIdx.x, lane = t % 32, warp = t / 32;
+    const int head = blockIdx.y, part = blockIdx.x, parts = gridDim.x;
+    const int slot = head * parts + part, slots = heads * parts;
+    int valid = capacity;
+    if (position) {
+        const int pos = *position;
+        valid = pos >= 0 && pos < capacity ? pos + 1 : 0;
+    }
+    const int first = valid * part / parts;
+    const int n = valid * (part + 1) / parts - first;
+    if (!n) {
+        if constexpr (split) {
+            if (!t) {
+                scratch[slots * width + slot] = -CUDART_INF_F;
+                scratch[slots * (width + 1) + slot] = 0;
+            }
+        } else if (t < width) out[head * width + t] = 0.f;
+        return;
+    }
+    const int dim = 2 * lane;
+    const float2 query = pair_at(q + head * width + dim);
+    keys += head * kh + first * width + dim;
+    values += head * vh + first * width + dim;
+    float peak = -CUDART_INF_F;
+    for (int i = warp; i < n; i += warps) {
+        const auto key = pair_at(keys + i * width);
+        const float score = warp_sum(query.x * key.x + query.y * key.y) * 0.125f;
+        if (!lane) {
+            scores[i] = score;
+            peak = fmaxf(peak, score);
+        }
+    }
+    if (!lane) peaks[warp] = peak;
+    __syncthreads();
+    peak = peaks[0];
+    #pragma unroll
+    for (int w = 1; w < warps; ++w) peak = fmaxf(peak, peaks[w]);
+
+    float mass = 0.f;
+    for (int i = t; i < n; i += block) {
+        const float weight = expf(scores[i] - peak);
+        scores[i] = weight;
+        mass += weight;
+    }
+    mass = warp_sum(mass);
+    if (!lane) weights[warp] = mass;
+    __syncthreads();
+    float x = 0.f, y = 0.f;
+    for (int i = warp; i < n; i += warps) {
+        const auto value = pair_at(values + i * width);
+        x += scores[i] * value.x;
+        y += scores[i] * value.y;
+    }
+    sums[warp][dim] = x;
+    sums[warp][dim + 1] = y;
+    __syncthreads();
+    if (t < width) {
+        float sum = sums[0][t];
+        mass = weights[0];
+        #pragma unroll
+        for (int w = 1; w < warps; ++w) {
+            sum += sums[w][t];
+            mass += weights[w];
+        }
+        if constexpr (split) {
+            scratch[slot * width + t] = sum;
+            if (!t) {
+                scratch[slots * width + slot] = peak;
+                scratch[slots * (width + 1) + slot] = mass;
+            }
+        } else out[head * width + t] = __float2bfloat16_rn(sum / mass);
+    }
+}
+
+// One warp per head. Rescale the unnormalized sums to a common peak before
+// division. Never read an empty chunk's vector or subtract two infinities.
+__global__ void merge_kernel(const float* scratch, BF* out, int parts) {
+    const int head = blockIdx.x, lane = threadIdx.x, slots = heads * parts;
+    const float* peak = scratch + slots * width + head * parts;
+    const float* mass = peak + slots;
+    const int dim = 2 * lane;
+    float high = -CUDART_INF_F;
+    for (int i = 0; i < parts; ++i) high = fmaxf(high, peak[i]);
+    float total = 0.f, x = 0.f, y = 0.f;
+    for (int i = 0; i < parts; ++i) {
+        if (mass[i] == 0.f) continue;
+        const float scale = expf(peak[i] - high);
+        const float* v = scratch + (head * parts + i) * width + dim;
+        total += mass[i] * scale;
+        x += v[0] * scale;
+        y += v[1] * scale;
+    }
+    out[head * width + dim] = __float2bfloat16_rn(total == 0.f ? 0.f : x / total);
+    out[head * width + dim + 1] = __float2bfloat16_rn(total == 0.f ? 0.f : y / total);
+}
+
+template<int block, bool split>
+void launch_decode(Matrix<const BF> q, Cache<const BF> k, Cache<const BF> v, Matrix<BF> out,
+                   const Stream& stream, const int* pos, int parts, float* scratch) {
+    const int n = int(k.extent(1));
+    const int chunk = (n + parts - 1) / parts;
+    decode_kernel<block, split><<<dim3(parts, heads), block, chunk * sizeof(float), stream.get()>>>(
+        q.data(), k.data(), int(k.stride(0)), v.data(), int(v.stride(0)), out.data(), n, pos, scratch);
+    check(cudaGetLastError());
+    if constexpr (split) {
+        merge_kernel<<<heads, 32, 0, stream.get()>>>(scratch, out.data(), parts);
+        check(cudaGetLastError());
+    }
+}
 } // namespace
 
 void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> values,
@@ -123,7 +253,8 @@ void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> 
 }
 
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
-               Matrix<BF> out, const Stream& stream, const int* position) {
+               Matrix<BF> out, const Stream& stream, const int* position,
+               AttentionConfig config, std::span<float> scratch) {
     validate_rows(q);
     validate_cache(keys);
     validate_cache(values);
@@ -134,6 +265,17 @@ void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<c
                     count == values.extent(1) && (!causal || q.extent(0) <= count) &&
                     out.extent(0) == q.extent(0) && out.extent(1) == heads * width,
                     "invalid attention lengths or output shape");
+    detail::require(config.valid() && scratch.size() >= config.scratch_floats(),
+                    "invalid attention launch or insufficient split storage");
+    auto paired = [](const BF* x) { return std::uintptr_t(x) % alignof(__nv_bfloat162) == 0; };
+    if (config.threads && q.extent(0) == 1 && paired(q.data()) && paired(keys.data()) &&
+        paired(values.data()) && keys.stride(0) % 2 == 0 && values.stride(0) % 2 == 0) {
+        const bool split = config.splits > 1;
+        auto launch = config.threads == 128
+            ? (split ? launch_decode<128, true> : launch_decode<128, false>)
+            : (split ? launch_decode<256, true> : launch_decode<256, false>);
+        return launch(q, keys, values, out, stream, position, config.splits, scratch.data());
+    }
     attention_kernel<<<dim3(unsigned(q.extent(0)), heads), threads, count * sizeof(float), stream.get()>>>(
         q.data(), int(q.stride(0)), keys.data(), int(keys.stride(0)),
         values.data(), int(values.stride(0)), out.data(), int(count), causal, position);
