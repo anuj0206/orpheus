@@ -69,7 +69,7 @@ void validate(const Request& r, std::span<const int> forced) {
         p = p.subspan(1);
     if (p.empty() || p.front() != 0 || complete_events(p.subspan(1)) != int(p.size() - 1))
         throw std::invalid_argument("expected held tokens, BOS and complete history");
-    if (!forced.empty() && (int(forced.size()) != r.budget ||
+    if (!forced.empty() && (forced.size() != std::size_t(r.budget) ||
         std::any_of(forced.begin(), forced.end(), [](int id) { return id < 0 || id >= vocabulary; })))
         throw std::invalid_argument("expected one valid forced ID per step");
 }
@@ -199,7 +199,7 @@ struct Decoder::Impl {
     Result run(const Request& r, Trace* trace, std::span<const int> forced) {
         validate(r, forced);
         const int prompt = int(r.prompt.size());
-        State host = start(prompt, r.budget);
+        State host = start(prompt, r.budget, r.guard_repetition);
         const int limit = std::min(r.budget, sequence_limit - prompt);
         Result result{};
         if (trace) *trace = {};
@@ -238,7 +238,7 @@ struct Decoder::Impl {
             cudaStreamSynchronize(stream.get()); // drain borrowed inputs and trace destinations
             throw;
         }
-        result.complete = complete_events(result.tokens);
+        result.complete = complete_events(std::span(result.tokens).first(result.tokens.size() - host.suspect));
         result.stop = host.stop;
         result.steps = host.steps;
         result.last = host.last;

@@ -12,11 +12,16 @@ struct Request {
     int budget = capacity;
     int poll = 1;
     std::stop_token cancel{};
+    bool guard_repetition = false; // preserve unmodified reference traces by default
+
+    static Request bulk(std::span<const float> encoder, std::span<const int> prompt) {
+        return {.encoder = encoder, .prompt = prompt, .poll = 4, .guard_repetition = true};
+    }
 };
 
 struct Result {
     std::vector<int> tokens; // continuation only, EOS retained, boundary event excluded
-    int complete{};          // leading tokens forming complete events, excluding EOS
+    int complete{};          // leading complete events in tokens, excluding EOS and suspect repetitions
     Stop stop{};
     int steps{}, last{}, polls{}, scheduled{};
     float prefill_ms{}, decode_ms{};

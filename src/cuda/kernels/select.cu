@@ -70,7 +70,10 @@ __global__ void select_kernel(const ops::BF* scores, State* state, int* ids, con
         state->stop = Stop::window;
     } else {
         ids[state->length++] = token;
-        if (token == 1) state->stop = Stop::eos;
+        if (state->guard_repetition)
+            state->suspect = pedal_loop(ids + state->prompt, state->length - state->prompt);
+        if (state->suspect) state->stop = Stop::repetition;
+        else if (token == 1) state->stop = Stop::eos;
         else if (state->length == sequence_limit) state->stop = Stop::context;
         else if (state->steps >= state->budget) state->stop = Stop::budget;
     }

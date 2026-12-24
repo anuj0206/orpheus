@@ -11,14 +11,17 @@ const char* name(Stop reason) {
         case Stop::context: return "context";
         case Stop::nonfinite: return "nonfinite";
         case Stop::cancelled: return "cancelled";
+        case Stop::repetition: return "repetition";
     }
     throw std::logic_error("unknown decoder stop");
 }
 
-State start(int prompt, int budget) {
+State start(int prompt, int budget, bool guard_repetition) {
     if (prompt <= 0 || prompt >= sequence_limit || budget <= 0 || budget > capacity)
         throw std::invalid_argument("invalid prompt length or generation budget");
-    return {prompt - 1, prompt, prompt, budget};
+    State state{prompt - 1, prompt, prompt, budget};
+    state.guard_repetition = guard_repetition;
+    return state;
 }
 
 int choose_cpu(std::span<const ops::BF> scores) {
@@ -61,7 +64,10 @@ void advance_cpu(State& s, std::span<int> seq, int token) {
             s.stop = Stop::window;
         } else {
             seq[s.length++] = token;
-            if (token == 1) s.stop = Stop::eos;
+            if (s.guard_repetition)
+                s.suspect = pedal_loop(seq.data() + s.prompt, s.length - s.prompt);
+            if (s.suspect) s.stop = Stop::repetition;
+            else if (token == 1) s.stop = Stop::eos;
             else if (s.length == sequence_limit) s.stop = Stop::context;
             else if (s.steps == s.budget) s.stop = Stop::budget;
         }

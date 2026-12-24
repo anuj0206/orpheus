@@ -205,9 +205,24 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
     r.budget = probe ? capacity : silence ? 64 : key == "short-0" ? 256 : 1024;
     const auto free = decoder.generate(r);
     if (!probe) {
-        for (int poll : {4, 8}) {
+        for (int poll : {1, 4, 8}) {
             r.poll = poll;
-            matching(free, decoder.generate(r));
+            const auto raw = poll == 1 ? free : decoder.generate(r);
+            matching(free, raw);
+            require(raw.polls == (raw.steps + poll - 1) / poll &&
+                    raw.scheduled == std::min(r.budget, raw.polls * poll), "polling schedule mismatch");
+            auto bulk = Request::bulk(encoder, prompt);
+            bulk.poll = poll;
+            bulk.budget = r.budget;
+            const auto guarded = decoder.generate(bulk);
+            if (silence) {
+                require(guarded.stop == Stop::repetition && guarded.steps == 32 &&
+                        guarded.complete == 0 && guarded.tokens.size() == 32 && free.tokens.size() >= 32 &&
+                        std::equal(guarded.tokens.begin(), guarded.tokens.end(), free.tokens.begin()),
+                        "silence guard failed");
+            } else {
+                matching(free, guarded);
+            }
         }
     }
     report["prompt"] = prompt.size();
@@ -256,6 +271,16 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
             catch (const std::invalid_argument&) { rejected = true; }
             require(rejected, "invalid prompt accepted");
         }
+        auto guarded = Request::bulk(encoder, prompt);
+        // Preserve a complete note event before the suspect suffix. A fresh
+        // request must ignore all old KV and repetition state.
+        std::vector<int> repeated{193, 428, 405};
+        repeated.resize(20, 389);
+        guarded.budget = int(repeated.size());
+        const auto loop = decoder.generate(guarded, nullptr, repeated);
+        require(loop.stop == Stop::repetition && loop.complete == 3 && loop.steps == 11 &&
+                loop.scheduled == 12 && loop.tokens.size() == 11, "bad guarded prefix");
+        matching(free, decoder.generate(Request::bulk(encoder, prompt)));
         std::stop_source source;
         source.request_stop();
         r.cancel = source.get_token();
@@ -337,6 +362,7 @@ int main(int argc, char** argv) try {
     const std::string mode = precision_name(model->precision());
     Decoder decoder(model);
     if (windows) {
+        bool incomplete = false;
         for (int i = 3; i < argc; ++i) {
             const auto key = std::filesystem::path(argv[i]).stem().string();
             SafeFile file(argv[i]);
@@ -347,13 +373,15 @@ int main(int argc, char** argv) try {
             }
             const auto encoder = read<float>(file, "encoder", {1500, 768});
             const auto prompt = ids(file, "prompt");
-            const auto result = decoder.generate({encoder, prompt, capacity, 4});
+            const auto result = decoder.generate(Request::bulk(encoder, prompt));
             const json output{{"window", key},
                               {"precision", mode}, {"steps", result.steps}, {"stop", name(result.stop)},
                               {"complete", result.complete}, {"tokens", result.tokens}};
             std::cout << output.dump() << std::endl;
             if (result.stop == Stop::nonfinite) return 1;
+            if (result.stop != Stop::eos && result.stop != Stop::window) incomplete = true;
         }
+        if (incomplete) return 3;
         return exact ? 0 : 2;
     }
     int driver{}, runtime{};

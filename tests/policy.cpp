@@ -52,6 +52,52 @@ int main() try {
     expect_error<std::invalid_argument>([] { start(0, 1); });
     expect_error<std::invalid_argument>([] { start(1, 0); });
 
+    // Queue beyond the stop so the GPU must preserve the state and suffix.
+    // The supplied expected stop and count are independent of the host policy.
+    auto replay = [&](std::vector<int> choices, int prompt, bool guard,
+                      Stop stop, int steps, int suspect) {
+        State cpu = start(prompt, int(choices.size()), guard), gpu{};
+        auto expected = initial;
+        std::fill_n(expected.begin(), prompt, 389); // history cannot count toward a run
+        DeviceBuffer<int> forced(choices.size());
+        state.upload({&cpu, 1}, stream);
+        ids.upload(expected, stream);
+        forced.upload(choices, stream);
+        stream.synchronize();
+        for (int token : choices) {
+            advance_cpu(cpu, expected, token);
+            select(Matrix<const BF>(logits.span(), {1, vocabulary}), state.data(), ids.data(),
+                   stream, forced.data());
+        }
+        state.download({&gpu, 1}, stream);
+        ids.download(actual, stream);
+        stream.synchronize();
+        REQUIRE(cpu.stop == stop && gpu.stop == stop && gpu.position == -1);
+        REQUIRE(cpu.steps == steps && gpu.steps == steps && gpu.last == choices[steps - 1]);
+        REQUIRE(gpu.length == cpu.length && gpu.suspect == suspect && cpu.suspect == suspect);
+        REQUIRE(actual == expected);
+    };
+    replay(std::vector<int>(16, 389), 8, true, Stop::repetition, 8, 8);
+    replay(std::vector<int>(16, 389), 8, false, Stop::budget, 16, 0);
+    auto pedals = [](int spacing) {
+        std::vector<int> sequence{193, 428, 405};
+        for (int i = 0; i < 20; ++i) {
+            sequence.push_back(390 - i % 2);
+            sequence.push_back(430 + spacing * i);
+        }
+        sequence.push_back(1);
+        return sequence;
+    };
+    replay(pedals(0), 1, true, Stop::repetition, 35, 32);
+    replay(pedals(16), 1, true, Stop::repetition, 35, 32);
+    replay(pedals(17), 1, true, Stop::eos, 44, 0);
+    replay(pedals(0), 1, false, Stop::eos, 44, 0);
+    auto mixed = pedals(10);
+    mixed.insert(mixed.begin() + 23, {321, 528}); // a real ending breaks the run
+    replay(mixed, 1, true, Stop::eos, 46, 0);
+    replay({193, 428, 405, 321, 2418, 390, 1}, 4, true, Stop::window, 5, 0);
+    REQUIRE(actual[6] == 405 && actual[8] == -7);
+
     // A queued write after a stop must leave even an unwritten slot unchanged.
     DeviceBuffer<BF> cache(2 * 768 * capacity), source(768);
     Cache<BF> keys(cache.span(), {12, capacity, 64});
