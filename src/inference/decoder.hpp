@@ -35,6 +35,8 @@ struct DecoderOptions {
     bool audio_input = false;
     ops::MultiRow encoder_attention = ops::MultiRow::reference;
     ops::MultiRow prompt_cross = ops::MultiRow::reference;
+    // Public file and window transcribers only. Keep preview and diagnostic defaults independent.
+    static DecoderOptions offline_window(const DeviceProfile& device);
     AttentionPlan resolve_attention(const DeviceProfile& device) const;
 };
 

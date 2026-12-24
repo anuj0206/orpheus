@@ -90,7 +90,7 @@ void gpu(char** argv) {
     const std::string mode(argv[4]);
     SafeFile file(audio_path / "short-0.safetensors");
     auto short_pcm = fixture::read<float>(file, "pcm", {window_size});
-    Result short_result;
+    Result short_result, long_result;
     {
         Decoder decoder(std::make_shared<Model>(Model::load(argv[1])), {.audio_input = true});
         const auto bytes = decoder.workspace_bytes(), graphs = decoder.prepared_graphs();
@@ -112,12 +112,23 @@ void gpu(char** argv) {
                 if (!short_result.steps) short_result = result;
                 else fixture::matching(short_result, result);
             }
-            if (key == "long-1") REQUIRE(prompt.size() > 1 && result.stop == Stop::window);
+            if (key == "long-1") {
+                REQUIRE(prompt.size() > 1 && result.stop == Stop::window);
+                long_result = result;
+            }
             std::cout << mode << ' ' << key << ' ' << name(result.stop) << " steps=" << result.steps
                       << " complete=" << result.complete << '\n';
         }
     }
     WindowTranscriber engine(argv[1]);
+    // Exercise the offline default with both encoder and multi-row prompt attention.
+    SafeFile continuation(audio_path / "long-1.safetensors");
+    SafeFile history(traces / (mode + "-long-1.safetensors"));
+    auto long_pcm = fixture::read<float>(continuation, "pcm", {window_size});
+    auto long_prompt = fixture::ids(history, "prompt");
+    const auto resumed = engine.transcribe({.pcm = long_pcm, .prompt = long_prompt});
+    REQUIRE(resumed.stop == long_result.stop && resumed.tokens == long_result.tokens);
+    REQUIRE(resumed.complete && resumed.complete_tokens == long_result.complete);
     std::stop_source cancel;
     cancel.request_stop();
     auto cancelled = engine.transcribe({.pcm = short_pcm, .cancel = cancel.get_token()});

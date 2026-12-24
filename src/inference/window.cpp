@@ -46,7 +46,8 @@ struct WindowTranscriber::Impl {
     inference::Decoder decoder;
     std::vector<float> padded = std::vector<float>(window_size);
     explicit Impl(const std::filesystem::path& path)
-        : decoder(std::make_shared<Model>(Model::load(path)), {.audio_input = true}) {}
+        : decoder(std::make_shared<Model>(Model::load(path)),
+                  inference::DecoderOptions::offline_window(device_profile())) {}
 };
 
 WindowTranscriber::WindowTranscriber(const std::filesystem::path& path)

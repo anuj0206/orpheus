@@ -15,6 +15,12 @@ int main() try {
     constexpr char laptop[] = "NVIDIA GeForce RTX 4050 Laptop GPU";
     std::copy_n(laptop, sizeof(laptop), device.properties.name);
     DecoderOptions config;
+    REQUIRE(config.encoder_attention == MultiRow::reference && config.prompt_cross == MultiRow::reference);
+    auto check_offline = [&](MultiRow expected) {
+        const auto options = DecoderOptions::offline_window(device);
+        REQUIRE(options.audio_input && options.encoder_attention == expected && options.prompt_cross == expected);
+    };
+    check_offline(MultiRow::ordered);
     REQUIRE(config.selection == SelectionMath::aria);
     config.step_rounding = Rounding::encoder_128;
     expect_error<std::invalid_argument>([&] { config.resolve_attention(device); });
@@ -37,9 +43,11 @@ int main() try {
     REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
     config.preparation = GraphPreparation::full;
     device.properties.minor = 6;
+    check_offline(MultiRow::reference);
     REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
     device.properties.minor = 9;
     device.properties.name[0] = 'X';
+    check_offline(MultiRow::reference);
     REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
 
     const Request raw{};

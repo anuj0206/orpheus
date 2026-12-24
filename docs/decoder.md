@@ -46,7 +46,9 @@ The native `--generate`, `--verify` and `--strict` commands use the C2 default. 
 
 ## Single-token attention
 
-With Full C2 and single-step replay, the RTX 4050 Laptop GPU (SM 8.9) uses [ordered attention](../benchmarks/native/m54-numerics.md) for cross-attention and self-attention buckets from 256 through 4,096. The 128 bucket, prefill, other GPUs and other graph modes default to the reference. The decoder resolves this once before allocating its arena. The ordered plan adds 192 KiB plus two alignment bytes. Forced diagnostic steps follow the same plan as graph replays in that decoder.
+With Full C2 and single-step replay, the RTX 4050 Laptop GPU (SM 8.9) uses [ordered attention](../benchmarks/native/m54-numerics.md) for single-token cross-attention and self-attention buckets from 256 through 4,096. The 128 bucket, other GPUs and other graph modes default to the reference. The decoder resolves this once before allocating its arena. The ordered plan adds 192 KiB plus two alignment bytes. Forced diagnostic steps follow the same plan as graph replays in that decoder.
+
+The offline window and file APIs independently select [ordered tiling](../benchmarks/native/m81.md) for the encoder and multi-row prompt cross-attention on this GPU. Causal prefill and live preview keep their previous defaults.
 
 Omit `DecoderOptions::attention` for automatic selection. Pass `AttentionPlan{}` or `--attention ref` to force the original reference. Override cross-attention alone with `--attention ordered`, or specify cross and all six self-attention buckets with `--attention ordered,ref,ordered,ordered,ordered,ordered,ordered`. The C1 control uses the final self-attention entry. The [M5.3 split plan](../benchmarks/native/m53-attention.md) below remains experimental and can change musical events.
 

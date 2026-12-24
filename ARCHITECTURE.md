@@ -128,7 +128,7 @@ An optional warmup call can finish preparing the remaining graphs before recordi
 
 **M5.3 · Single-token attention.** The [eager profile](benchmarks/native/m5.md) put single-token cross-attention first. The original [split experiment](benchmarks/native/m53-attention.md) changed sustained endings. Keep it opt-in.
 
-**M5.4 · Numerical consistency.** The [ordered kernel](benchmarks/native/m54-numerics.md) distributes independent dot products across blocks and preserves the native summation order. Default to it for cross-attention and self-attention buckets of 256 and above on the RTX 4050 Laptop GPU with full C2 and single-step replay. Keep reference prefill. At M5.4 the CPU diagnostic mirrored the GPU reduction order and fused weighted sum. A near-tie on identical scores motivated the M5.6 selector work.
+**M5.4 · Numerical consistency.** The [ordered kernel](benchmarks/native/m54-numerics.md) distributes independent dot products across blocks and preserves the native summation order. Default to it for cross-attention and self-attention buckets of 256 and above on the RTX 4050 Laptop GPU with full C2 and single-step replay. M5.4 left prefill unchanged. At M5.4 the CPU diagnostic mirrored the GPU reduction order and fused weighted sum. A near-tie on identical scores motivated the M5.6 selector work.
 
 **M5.6 · Decoder review.** The [cold and warm profile](benchmarks/native/m56.md) supports full preparation for the measured workloads. The reviewed default for both precisions is [SelectionMath::aria](benchmarks/native/m56-numerics.md). It matches the warmed selector on the measured inputs. The approved changes on INT8 recording 87 are one velocity and the order of three simultaneous endings. Keep `SelectionMath::fused` for historical comparisons. The alternative LayerNorm and attention arithmetic remain diagnostic because some labeled event matches regress.
 
@@ -196,7 +196,7 @@ The [M8.0 integrated profile](benchmarks/native/m8.md) establishes the baseline 
 
 - **M7 audio resampling.** Use [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) by default. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
 
-- **M6 Q4 and Q5.** Keep cuBLAS convolution, which took under 1 ms in the update control. [M8.1](benchmarks/native/m81.md) tested shared K/V tiles on regular CUDA cores and Tensor Cores for encoder and prompt cross-attention. Only the ordered version reproduced all tested native outputs. Keep the other variants experimental and retain the original default pending review.
+- **M6 Q4 and Q5.** Keep cuBLAS convolution, which took under 1 ms in the update control. [M8.1](benchmarks/native/m81.md) enabled ordered tiling for offline encoder and multi-row prompt cross-attention on the RTX 4050 Laptop GPU (SM 8.9). Only this candidate reproduced all tested native outputs. Preserve reference defaults for other GPUs, causal prefill and live previews. Keep the online softmax variants experimental.
 
 - **INT8 GEMV optimization deferred after [M5.5](benchmarks/native/m55-gemv.md).** Keep the current one-warp-per-row kernel for QKV and both MLP projections. Revisit when profiling the full audio pipeline shows how much these calls contribute to latency. Compare shared improvements such as prefetching and shape specialization against the saved baseline, and check exact native tokens before adoption.
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.

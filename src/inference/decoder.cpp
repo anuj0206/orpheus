@@ -12,6 +12,11 @@ namespace orpheus::inference {
 namespace {
 using namespace ops;
 constexpr std::size_t hidden = 768, audio = 1500, layers = 6;
+bool tested_4050_laptop(const DeviceProfile& device) {
+    return device.compute_capability() == 89 &&
+           std::string_view(device.properties.name) == "NVIDIA GeForce RTX 4050 Laptop GPU";
+}
+
 constexpr std::size_t plane = capacity * hidden;
 using Weight = Matrix<const BF>;
 using Projection = std::variant<Weight, Int8Projection>;
@@ -119,6 +124,15 @@ std::size_t AttentionPlan::scratch_floats() const {
     return size;
 }
 
+DecoderOptions DecoderOptions::offline_window(const DeviceProfile& device) {
+    DecoderOptions config{.audio_input = true};
+    if (tested_4050_laptop(device)) {
+        config.encoder_attention = MultiRow::ordered;
+        config.prompt_cross = MultiRow::ordered;
+    }
+    return config;
+}
+
 AttentionPlan DecoderOptions::resolve_attention(const DeviceProfile& device) const {
     if (step_rounding != Rounding::standard) {
         if (attention || step_rounding == Rounding::tiled_prefill || step_rounding == Rounding::encoder_128)
@@ -130,8 +144,7 @@ AttentionPlan DecoderOptions::resolve_attention(const DeviceProfile& device) con
     // M5.4 validated this GPU and execution mode. Keep the other layouts
     // and eager profiler controls on the original arithmetic and launches.
     if (layout == GraphLayout::bucketed && preparation == GraphPreparation::full &&
-        replay == GraphReplay::single && device.compute_capability() == 89 &&
-        std::string_view(device.properties.name) == "NVIDIA GeForce RTX 4050 Laptop GPU") {
+        replay == GraphReplay::single && tested_4050_laptop(device)) {
         plan.cross = AttentionConfig::ordered();
         for (std::size_t i = 0; i < graph_capacities.size(); ++i)
             if (graph_capacities[i] >= 256) plan.self[i] = AttentionConfig::ordered();
