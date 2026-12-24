@@ -106,7 +106,8 @@ void Timeline::close(Sample at, Reason reason) {
 
 // Process the span before the next event. Leave a deadline at the right
 // boundary to the next event so a real ending wins a tie.
-void Timeline::advance(std::span<const float> audio, Sample start, bool last) {
+void Timeline::advance(std::span<const float> audio, Sample start) {
+    if (audio.empty()) return;
     const auto limit = start + Sample(audio.size());
     struct Repair { Sample at; int pitch; Reason why; };
     std::vector<Repair> repairs;
@@ -118,16 +119,16 @@ void Timeline::advance(std::span<const float> audio, Sample start, bool last) {
     if (opt.silence_note_ms || opt.silence_pedal_ms) {
         auto time = start;
         for (float x : audio) {
-            if (x == 0) ++zeros;
-            else zeros = 0;
-            ++time;
-            if (time == limit && !last) break;
+            // Inspect elapsed silence before consuming this sample. A deadline
+            // at the next event or interval boundary is handled after that event.
             if (opt.silence_note_ms && zeros == Sample(opt.silence_note_ms)*16) {
                 for (int i = 0; i < 128; ++i)
                     if (notes[i].id) repairs.push_back({time, i, Reason::silence});
             }
             if (opt.silence_pedal_ms && pedal && zeros == Sample(opt.silence_pedal_ms)*16)
                 repairs.push_back({time, -1, Reason::silence});
+            zeros = x == 0 ? zeros+1 : 0;
+            ++time;
         }
     }
     std::stable_sort(repairs.begin(), repairs.end(), [](auto a, auto b) { return a.at < b.at; });
@@ -144,6 +145,7 @@ void Timeline::predict(TimedEvent e, Sample interval_start) {
     if (e.kind == Kind::pedal_down || e.kind == Kind::pedal_up) {
         if (pedal == (e.kind == Kind::pedal_down)) { ++out.stats.duplicates; return; }
         pedal = !pedal;
+        if (pedal) zeros = 0;
         emit(e, Reason::predicted);
         return;
     }
@@ -158,6 +160,7 @@ void Timeline::predict(TimedEvent e, Sample interval_start) {
     if (n.id && n.start < interval_start && e.sample - n.start <= 5*tick)
         ++out.stats.close_strikes;
     end(e.pitch, e.sample, Reason::retrigger);
+    zeros = 0;
     n = {next_note++, e.sample};
     emit(e, Reason::predicted, n.id);
 }
@@ -169,11 +172,11 @@ void Timeline::accept(const WindowResult& result, Sample origin, SampleRange ran
     auto cursor = range.begin;
     for (const auto& e : ordered) {
         if (e.sample < range.begin || e.sample >= range.end) continue;
-        advance(owned.subspan(cursor-range.begin, e.sample-cursor), cursor, false);
+        advance(owned.subspan(cursor-range.begin, e.sample-cursor), cursor);
         predict(e, range.begin);
         cursor = e.sample;
     }
-    advance(owned.subspan(cursor-range.begin), cursor, true);
+    advance(owned.subspan(cursor-range.begin), cursor);
 
     shifted.clear();
     if (opt.prompt == PromptMode::tokens) {

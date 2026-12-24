@@ -87,6 +87,10 @@ void failures() {
                 partial.events.push_back({Kind::pedal_down, 21*s, -1, 0});
                 return partial;
             }
+            if (r.origin+r.requested.begin == 30*s) {
+                REQUIRE(r.origin == 30*s && r.requested.begin == 0);
+                REQUIRE(r.prompt.size() == 1 && r.prompt[0] == 0);
+            }
             return ok(r);
         }, {.strict = strict});
         REQUIRE(session.push(pcm) != strict);
@@ -104,6 +108,20 @@ void failures() {
     REQUIRE(retry.push(std::span(pcm).first(s)));
     REQUIRE(retry.finish().complete() && retry.finish().events.size() == 2);
     REQUIRE(retry.finish().stats.retries == 1);
+
+    Session dense([](const WindowRequest& r) {
+        if (r.origin == 0) {
+            WindowResult result = ok(r);
+            for (int i = 0; i < 900; ++i)
+                result.events.push_back({Kind::note_on, 10*s+i*160, 65, 70});
+            return result;
+        }
+        REQUIRE(r.origin == 20*s && r.requested.begin == 0);
+        REQUIRE(r.prompt.size() == 2 && r.prompt[0] == 70 && r.prompt[1] == 0);
+        return ok(r);
+    });
+    REQUIRE(dense.push(std::span(pcm).first(25*s)));
+    REQUIRE(dense.finish().complete() && dense.finish().stats.shortened_prompts == 1);
 
     Session invalid([](const WindowRequest&) { return WindowResult{{}, 0, WindowStop::nonfinite}; });
     REQUIRE(!invalid.push(pcm) && !invalid.finish().complete());
@@ -137,6 +155,38 @@ void silence() {
     REQUIRE(held.finish().stats.calls == 5);
     REQUIRE(held.finish().events.at(2).reason == Reason::silence);
     REQUIRE(held.finish().events.at(3).reason == Reason::eof);
+    // A real release exactly at the next window's left boundary beats repair.
+    Session tie([](const WindowRequest& r) {
+        if (r.origin == 0) return ok(r, {{Kind::note_on, 19*s, 62, 90}});
+        return ok(r, {{Kind::note_end, 20*s, 62, 0}});
+    }, {.silence_note_ms = 1000});
+    REQUIRE(tie.push(std::span(pcm).first(25*s)));
+    REQUIRE(tie.finish().events.at(1).reason == Reason::predicted);
+
+    std::vector<float> background(45*s, 0.0001f);
+    Session adaptive(run, {.silence = SilenceMode::adaptive});
+    for (std::size_t pos = 0; pos < background.size(); pos += 937)
+        REQUIRE(adaptive.push(std::span(background).subspan(pos, std::min<std::size_t>(937, background.size()-pos))));
+    REQUIRE(adaptive.finish().stats.calls == 1 && adaptive.finish().stats.skipped == 3);
+    background[36*s] = 0.01f;
+    Session wake(run, {.silence = SilenceMode::adaptive});
+    REQUIRE(wake.push(background));
+    REQUIRE(wake.finish().stats.calls == 4);
+    // A tiny filter tail is audible to the exact-zero check in the history.
+    // Once a retry discards that history, its entire input is digital zero.
+    std::vector<float> tail(82*s);
+    tail[40*s+2] = 1e-7f;
+    auto repeated = [](const WindowRequest& r) {
+        if (r.origin >= 40*s) return WindowResult{{}, 0, WindowStop::repetition};
+        return ok(r);
+    };
+    Session padded(repeated);
+    REQUIRE(padded.push(tail));
+    REQUIRE(padded.finish().complete() && padded.finish().stats.retries == 0);
+    tail[59*s] = 1e-7f;
+    Session music(repeated);
+    REQUIRE(music.push(tail));
+    REQUIRE(!music.finish().complete() && music.finish().stats.retries > 0);
     Session empty(run);
     REQUIRE(!empty.finish().complete());
     Session nan(run);

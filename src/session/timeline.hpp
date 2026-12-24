@@ -34,7 +34,7 @@ private:
 
     void emit(TimedEvent e, Reason why, std::uint64_t id = 0);
     void end(int pitch, Sample at, Reason why);
-    void advance(std::span<const float> audio, Sample start, bool last);
+    void advance(std::span<const float> audio, Sample start);
     void predict(TimedEvent e, Sample interval_start);
 };
 } // namespace orpheus::offline

@@ -154,8 +154,9 @@ void report(const Path& path, const Transcript& r, double load, double ms, bool 
 }
 } // namespace
 
-int main(int argc, char** argv) try {
-    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+int run(int argc, char** argv) try {
+    if ((argc == 2 && std::string_view(argv[1]) == "--help") ||
+        (argc == 3 && std::string_view(argv[1]) == "transcribe" && std::string_view(argv[2]) == "--help")) {
         std::cout << usage;
         return 0;
     }
@@ -188,3 +189,18 @@ int main(int argc, char** argv) try {
     std::cerr << e.what() << '\n';
     return 1;
 }
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+    std::vector<std::u8string> args;
+    std::vector<char*> pointers;
+    args.reserve(argc);
+    for (int i = 0; i < argc; ++i) {
+        args.push_back(Path(argv[i]).u8string());
+        pointers.push_back(reinterpret_cast<char*>(args.back().data()));
+    }
+    return run(argc, pointers.data());
+}
+#else
+int main(int argc, char** argv) { return run(argc, argv); }
+#endif

@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
 
 namespace orpheus {
@@ -95,7 +94,9 @@ struct Session::Impl {
     }
 
     bool skip(Sample left) {
-        if (unresolved || !timeline.idle()) return false;
+        // Failed intervals are recorded as gaps. Their diagnostic events are
+        // never pending work for a later interval.
+        if (!timeline.idle()) return false;
         const bool exact = activity.last_exact < left;
         const bool adaptive = !activity.count && activity.last_adaptive < left;
         if (!exact && adaptive) ++out.stats.adaptive_candidates;
@@ -143,7 +144,9 @@ struct Session::Impl {
                 request.prompt = ids;
                 out.stats.prompt_ms += elapsed(start);
             };
-            build(false);
+            // Never ask the decoder to treat a failed interval as a known
+            // ten seconds of empty history.
+            build(unresolved);
             if (ids.size() >= 4095) build(true);
             auto result = launch(request);
             auto actual_origin = request.origin;
@@ -170,7 +173,16 @@ struct Session::Impl {
                     request.valid->end = request.requested.end;
                     changed = true;
                 }
-                if (changed) {
+                if (changed && result.stop == WindowStop::repetition &&
+                    request.origin == range.begin && opt.silence != SilenceMode::off &&
+                    activity.last_exact < request.origin && timeline.idle()) {
+                    // The original window can contain a filter tail in its
+                    // history. Recheck the entire realigned input before
+                    // retrying a decoder known to loop on digital zero.
+                    ++out.stats.skipped;
+                    result = {{}, 0, WindowStop::eos, true, range, {}};
+                    actual_origin = request.origin;
+                } else if (changed) {
                     ++out.stats.retries;
                     auto retry = launch(request);
                     if (fatal(retry.stop)) return;
@@ -195,7 +207,6 @@ struct Session::Impl {
     }
 
     bool push(std::span<const float> data) {
-        if (finished) throw std::logic_error("session is already finished");
         if (stopped()) return false;
         if (std::any_of(data.begin(), data.end(), [](float x) { return !std::isfinite(x); }))
             throw std::invalid_argument("nonfinite PCM");
