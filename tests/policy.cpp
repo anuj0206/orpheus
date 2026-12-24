@@ -55,6 +55,9 @@ int main() try {
     Stream stream;
     DeviceBuffer<BF> logits(vocabulary);
     DeviceBuffer<State> state(1);
+    // Match Decoder::Impl's bounded replay lifetime. Allocate graph state
+    // up front, before the first decoder kernel runs on this stream.
+    DeviceBuffer<int> iterations(1);
     DeviceBuffer<int> ids(capacity);
     std::vector<int> initial(capacity, -7), actual(capacity);
     std::vector<BF> scores(vocabulary);
@@ -112,7 +115,6 @@ int main() try {
     // Exercise the loop guard independently of the transformer. An empty
     // body deliberately leaves all token counters unchanged.
     {
-        DeviceBuffer<int> iterations(1);
         Graph stalled, decoding;
         auto control = [&](cudaGraphConditionalHandle handle, bool reset) {
             loop_condition(handle, reset, iterations.data(), state.data(), 128, stream);
@@ -127,6 +129,8 @@ int main() try {
             else scores[token] = 20.f;
             logits.upload(scores, stream);
             state.upload({&input, 1}, stream);
+            // Every launch must reset the counter, even with a stale value.
+            check(cudaMemsetAsync(iterations.data(), 0xff, sizeof(int), stream.get()));
             graph.launch(stream);
             State result{};
             int passes{};

@@ -61,6 +61,12 @@ Exact requires matching forced decisions and free tokens through the stop. Extra
 
 The candidate changed native tokens on 23 windows. Investigate the remaining matched-history differences and test on additional recordings before revisiting dispatch. No fixed thresholds were relaxed. Each event triple in the JSON is ordered as true positives, false positives and false negatives. The reference is eager Aria in the pinned setup. The compiled Experiment 6 comparison remains separate.
 
+## Regression checks
+
+All 19 Release tests passed. After the final test-only change the policy test passed again. The default graph path reproduced all 24 original native validation outputs byte for byte. Compute Sanitizer memcheck reported zero errors for the attention and operations tests and for the new selector on the 23,699 saved native and synthetic rows.
+
+An additional memcheck on the entire policy test intermittently reported an invalid four-byte read in the conditional WHILE guard. The reported address was the base of the live four-byte counter. This was in the optional loop test, outside the selector. With allocation after earlier selection kernels, three of six repeated processes reported it. Initializing the allocation alone failed to eliminate the report. Allocating the counter with the other graph state before the first kernel, as the decoder does, passed six of six. The final test also writes a stale counter before **every** launch to verify the loop resets it, and passed eight of eight memcheck processes. The underlying cause of the allocation-order sensitivity is unresolved. Keep the loop experimental. The runtime and default single-step replay were unchanged by this test adjustment.
+
 ## Reproduce
 
 Use the [M4 setup](../../docs/decoder.md) including saved validation inputs and native outputs. Generate the [M5.4 selection traces](m54-numerics.md#reproduce-selector-isolation) with the default policy, including the synthetic ties. Keep raw scores and generated tokens under the ignored build directory.
