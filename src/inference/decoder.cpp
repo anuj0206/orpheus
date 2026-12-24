@@ -96,6 +96,9 @@ void validate(const Request& r, std::span<const int> forced, bool from_pcm) {
         throw std::invalid_argument("invalid encoder or prompt length");
     if (std::ranges::find(poll_intervals, r.poll) == poll_intervals.end())
         throw std::invalid_argument("invalid polling interval");
+    if (const auto& p = r.preview_limit; p && (!r.on_preview || p->end_ms <= 0 ||
+        p->end_ms > output_limit / (sample_rate / 1000) || p->extra_choices < 0 || p->extra_choices > capacity))
+        throw std::invalid_argument("invalid live preview limit");
     auto p = r.prompt;
     while (!p.empty() && ((p.front() >= 5 && p.front() <= 132) || p.front() == 391))
         p = p.subspan(1);
@@ -437,6 +440,7 @@ struct Decoder::Impl {
             trace->logits.resize(limit * vocabulary);
         }
         std::vector<WindowEvent> events;
+        int preview_budget = 0;
         if (r.on_preview) {
             result.tokens.resize(limit);
             events.reserve(limit / 2);
@@ -492,12 +496,28 @@ struct Decoder::Impl {
                 ++result.polls;
                 if (host.stop == Stop::running && host.steps != result.scheduled)
                     throw std::logic_error("decoder failed to advance through scheduled choices");
+                const auto previous_events = events.size();
+                const int previous_complete = result.complete;
                 if (r.on_preview && update_preview(result, host.length - prompt - host.suspect, events)) {
+                    if (r.preview_limit && host.stop == Stop::running && !preview_budget) {
+                        int choices = previous_complete;
+                        for (auto i = previous_events; i < events.size(); ++i) {
+                            choices += events[i].kind == WindowEvent::Kind::note_on ? 3 : 2;
+                            if (events[i].time_ms >= r.preview_limit->end_ms) {
+                                preview_budget = choices + r.preview_limit->extra_choices;
+                                break;
+                            }
+                        }
+                    }
                     publishing = true;
                     r.on_preview(events);
                     publishing = false;
                 }
                 if (host.stop == Stop::running && r.cancel.stop_requested()) host.stop = Stop::cancelled;
+                if (host.stop == Stop::running && preview_budget && host.steps >= preview_budget) {
+                    result.preview_limited = true;
+                    host.stop = Stop::budget;
+                }
                 if (host.stop == Stop::running && result.scheduled == limit)
                     throw std::logic_error("decoder overran step budget");
             }

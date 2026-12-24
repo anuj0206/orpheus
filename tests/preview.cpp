@@ -73,6 +73,27 @@ int main(int argc, char** argv) try {
     REQUIRE(trimmed.stop == Stop::window && trimmed.complete == 3 && trimmed.tokens.size() == 3);
     REQUIRE(updates.size() == 1 && updates.front() == Snapshot{events.front()});
 
+    // Timestamp alone cannot complete a note. Extra choices count from the
+    // completed crossing, even when it falls in the middle of a poll.
+    live.preview_limit = PreviewLimit{100};
+    const auto one = replay(ids, 1);
+    REQUIRE(one.preview_limited && one.stop == Stop::budget && one.steps == 3 && one.complete == 3);
+    const auto four = replay(ids, 4);
+    REQUIRE(four.preview_limited && four.steps == 4 && four.complete == 3);
+    live.preview_limit = PreviewLimit{100, 4};
+    const auto grace = replay(ids, 4);
+    REQUIRE(grace.preview_limited && grace.steps == 8 && grace.complete == 7);
+    live.preview_limit = PreviewLimit{1121};
+    REQUIRE(replay(ids, 4).stop == Stop::eos);
+    live.preview_limit = PreviewLimit{0};
+    expect_error<std::invalid_argument>([&] { replay(ids, 1); });
+    live.preview_limit = PreviewLimit{100, -1};
+    expect_error<std::invalid_argument>([&] { replay(ids, 1); });
+    auto invalid = offline;
+    invalid.preview_limit = PreviewLimit{100};
+    expect_error<std::invalid_argument>([&] { decoder.generate(invalid); });
+    live.preview_limit.reset();
+
     // A repetition stop must retract the suspect suffix, even to an empty view.
     std::vector<int> loop;
     for (int i = 0; i < 16; ++i) {

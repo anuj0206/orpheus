@@ -75,6 +75,13 @@ struct AudioProfile {
     float frontend_ms{}, convolution_ms{}, encoder_blocks_ms{}, cross_kv_ms{}, prompt_ms{};
 };
 
+// End a provisional decode at the first poll after a complete event reaches
+// end_ms, optionally allowing extra choices for out-of-order corrections.
+struct PreviewLimit {
+    int end_ms;
+    int extra_choices = 0;
+};
+
 // One synchronous window. Spans refer to host memory.
 struct Request {
     std::span<const float> encoder; // [1500,768]
@@ -85,6 +92,7 @@ struct Request {
     bool guard_repetition = false; // preserve unmodified reference traces by default
     PreviewCallback on_preview{}; // empty for final-only output
     AudioProfile* profile{}; // diagnostic PCM requests only
+    std::optional<PreviewLimit> preview_limit{};
 
     static Request bulk(std::span<const float> encoder, std::span<const int> prompt,
                         Workload workload = Workload::interactive) {
@@ -110,6 +118,7 @@ struct Result {
     // Counts scheduled graph launches, including any already queued at stop.
     std::array<int, graph_capacities.size()> replays{};
     int grouped_launches{}; // subset of replays, each covering four scheduled choices
+    bool preview_limited{}; // a live time boundary exhausted the budget, not a finalized window
 };
 
 // Diagnostic copies perturb timing. One row of raw logits per attempted choice.
