@@ -190,13 +190,19 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 4. **File to MIDI.** Test overlapping windows, sustained notes, repeated pitches, pedal, empty input and EOF. Read exported MIDI back in the Python test harness. Re-run the twelve labeled excerpts. Compare warm, cold, device and end-to-end times against a platform-matched baseline. Treat the 5.43 s WSL result as a reference. The 10× goal means 4.5 s on 45 s of audio.
 5. **Paced replay before microphone integration.** Test 50 ms update requests with 100 and 150 ms lookahead. Measure p50/p95 first display and finalization delay, dropped samples, duplicates, revisions and deadline recall. Coalesce obsolete jobs while retaining uncommitted audio. A 50 ms update period at 1.355 ms per forced step allows at most 36 steps before encoder, prefill and policy costs. Re-decoding ten seconds of music every update is unlikely to fit. Evaluate delayed mode if the worker falls behind.
 
+## Attention choices for offline and live transcription
+
+[M8.1](benchmarks/native/m81.md) enabled ordered tiling for offline encoder and multi-row prompt cross-attention on the RTX 4050 Laptop GPU (SM 8.9). Only this candidate reproduced all tested native outputs.
+
+Plan to use compensated Tensor Core attention for both operations in live streaming on this GPU. Retain regular Tensor Core attention as an explicit performance alternative. Compensation cost about 1 ms per matched update and reduced first-layer differences from native. Both Tensor Core variants changed some sustained endings. Keep the current preview baseline available for comparisons and check musical accuracy during paced replay. This decision leaves current runtime defaults unchanged.
+
 ## Decisions deferred until measurement
 
-The [M8.0 integrated profile](benchmarks/native/m8.md) establishes the baseline before paced replay. Encoder attention alone took 81–83 ms in three traces. Prompt cross-attention used the same multi-row kernel and added 28 ms in the 475-token update. Generation also continued past the available audio in 15 of 24 cases. Evaluate kernel changes separately from a live stopping rule so that each can be checked against its own reference. No optimization or live policy has been selected from these measurements.
+The [M8.0 integrated profile](benchmarks/native/m8.md) found that generation continued past the available audio in 15 of 24 cases. Next, compare normal decoding with stopping at the end of the requested update or the end of available audio. Hold compensated attention fixed. Check for missed events, out-of-order timestamps and pedal corrections before choosing a live stopping rule.
 
 - **M7 audio resampling.** Use [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) by default. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
 
-- **M6 Q4 and Q5.** Keep cuBLAS convolution, which took under 1 ms in the update control. [M8.1](benchmarks/native/m81.md) enabled ordered tiling for offline encoder and multi-row prompt cross-attention on the RTX 4050 Laptop GPU (SM 8.9). Only this candidate reproduced all tested native outputs. Preserve reference defaults for other GPUs, causal prefill and live previews. Keep the online softmax variants experimental.
+- **M6 Q4.** Keep cuBLAS convolution, which took under 1 ms in the update control.
 
 - **INT8 GEMV optimization deferred after [M5.5](benchmarks/native/m55-gemv.md).** Keep the current one-warp-per-row kernel for QKV and both MLP projections. Revisit when profiling the full audio pipeline shows how much these calls contribute to latency. Compare shared improvements such as prefetching and shape specialization against the saved baseline, and check exact native tokens before adoption.
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
