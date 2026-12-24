@@ -22,6 +22,20 @@ All 42,063 CPU and GPU decisions also agreed with each other under the new polic
 
 With `--aria-selection` alone, 23 of 24 validation outputs were unchanged. On INT8 87, ID 403 became 404 at step 518, moving velocity from 55 to 60. Three same-time endings changed order at 773, 775 and 777. The recording's velocity mean absolute error fell from 2.686 to 2.674. Attack, sustained-ending and pedal match counts were identical on every recording. This is a candidate for review under [Q7](../../docs/single-token-attention.md). The native default remains fused.
 
+## Selector timing
+
+A quick paired check on the RTX 4050 Laptop GPU with the Release library at `b7f3edb` found a small cost for the Aria selector. Keep the adoption decision tied to the [token changes above](#selection-on-identical-scores).
+
+| Median | Fused | Aria |
+| --- | ---: | ---: |
+| Time per decision in an isolated graph | 3.31 ?s | 3.68 ?s |
+| INT8 short window, 85 choices | 71.12 ms | 71.04 ms |
+| INT8 long window, 499 choices | 459.14 ms | 460.04 ms |
+
+The isolated test used the 499 saved INT8 long-window score rows. Each graph runs the selector once per row with independent one-choice states. Reset state before timing, use CUDA events around the graph and verify every choice afterward. Across 48 alternating pairs after eight warmup pairs, the Aria selector took a median 0.37 ?s more per choice. That projects to about 0.03 ms on the short window and 0.18 ms on the long one.
+
+For full decoder calls, two decoders shared the INT8 model and differed only in `DecoderOptions::selection`. Both used all six C2 graphs, default attention and poll four. Alternate order for 12 pairs per window after two warmup pairs. Tokens, stop, scheduled steps and replay counts matched. The Aria path finished first in 7/12 short and 6/12 long pairs. The small median differences are within the run-to-run variation. This spot check used a temporary harness and did not measure live audio latency.
+
 ## Differences in the model scores
 
 Run the decoder twice per comparison. First supply the upstream history and compare all 3,419 logits and the resulting choice at each step. Then let the decoder pick its own tokens and compare the music. The selector check on the saved reference logits must pass before either comparison starts. Across all 12 recordings in both precisions the expanded reference contains 18,364 choices. The first five fixtures regenerated identically. All labels use the M4 hashed sources, matching interval and independent assignment check.
