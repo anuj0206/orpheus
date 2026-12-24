@@ -1,5 +1,7 @@
 # M5.3 · Single-token decoder attention
 
+[Measured outcome](../benchmarks/native/m53-attention.md) · The new kernels remain opt-in. They passed the timing target and changed musical events.
+
 ## Q1 · Scope and measurement order
 
 Optimize cross-attention first. Freeze that choice while measuring self-attention by valid history length. Keep prefill, projections, KV writes, the token policy, polling and graph replay strategy unchanged. In [the decoder](../src/inference/decoder.cpp), identify decode using the non-null position argument to `block`. A one-token prompt is still prefill. Cross-attention always reads all 1,500 audio positions, regardless of the self-attention position.

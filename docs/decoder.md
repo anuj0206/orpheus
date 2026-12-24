@@ -44,6 +44,25 @@ Both retain single-step graphs alongside their grouped graphs. A group needs fou
 
 The native `--generate`, `--verify` and `--strict` commands use the C2 default. The original `--bench`, `--bench-bulk`, `--profile`, `--compare` and `--diagnose` commands preserve their eager baselines. For interleaved eager, C1 and C2 runs, use [the graph benchmark](../benchmarks/native/m5-graphs.md).
 
+## Experimental single-token attention
+
+The reference remains the default on every device. The [M5.3 comparison](../benchmarks/native/m53-attention.md) found faster kernels and new musical differences. Use `DecoderOptions::attention` to override individual launch configurations before capture. A zero thread count selects the reference. C1 always uses the final self-attention entry. C2 chooses by scheduled key count. Prefill and incompatible paired-load alignments use the reference.
+
+~~~cpp
+AttentionPlan plan;
+plan.cross = {256, 8};
+plan.self.fill({256, 8});
+plan.self[0] = {256, 1};
+plan.self[1] = {256, 4};
+Decoder trial(model, {.attention = plan});
+~~~
+
+For the same experiment on a saved window, use the plan before the CLI action.
+
+~~~powershell
+& $decoder --attention "256x8,256x1,256x4,256x8,256x8,256x8,256x8" --generate build/piano-int8.safetensors build/m4/int8-long-1.safetensors
+~~~
+
 ## Polling by workload
 
 The CPU queues a fixed number of token choices, then reads GPU status and checks for cancellation. The first group includes the choice made during prefill. The GPU checks for a stop after every choice. A larger interval reduces CPU waits but can delay cancellation and leave more work queued after a stop. The interval stays fixed for one request. `generate` still returns one result at the end of the window.
