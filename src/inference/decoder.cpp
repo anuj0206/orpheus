@@ -69,9 +69,9 @@ void validate(const Request& r, std::span<const int> forced) {
         p = p.subspan(1);
     if (p.empty() || p.front() != 0 || complete_events(p.subspan(1)) != int(p.size() - 1))
         throw std::invalid_argument("expected held tokens, BOS and complete history");
-    if (!forced.empty() && (forced.size() != std::size_t(r.budget) ||
+    if (!forced.empty() && (r.budget < 1 || forced.size() > std::size_t(r.budget) ||
         std::any_of(forced.begin(), forced.end(), [](int id) { return id < 0 || id >= vocabulary; })))
-        throw std::invalid_argument("expected one valid forced ID per step");
+        throw std::invalid_argument("invalid forced prefix or prefix exceeds budget");
 }
 } // namespace
 
@@ -220,7 +220,8 @@ struct Decoder::Impl {
             while (host.stop == Stop::running) {
                 const int until = std::min(limit, result.scheduled + r.poll);
                 for (; result.scheduled < until; ++result.scheduled) {
-                    step(prompt, result.scheduled, trace, forced.empty() ? nullptr : forced_ids.data());
+                    const auto* prefix = std::size_t(result.scheduled) < forced.size() ? forced_ids.data() : nullptr;
+                    step(prompt, result.scheduled, trace, prefix);
                     if (!result.scheduled) prefilled.record(stream);
                 }
                 end.record(stream);

@@ -1,0 +1,6 @@
+{"case": "int8-1274", "step": 161, "native": 318, "native_top": 318, "native_second": 326, "native_margin": 0.0, "eager": 326, "eager_top": 326, "eager_second": 318, "eager_margin": 0.125}
+{"case": "int8-1274", "step": 698, "native": 197, "native_top": 197, "native_second": 193, "native_margin": 0.0625, "eager": 193, "eager_top": 193, "eager_second": 197, "eager_margin": 0.0}
+{"case": "int8-1274", "step": 699, "native": 2249, "native_top": 2249, "native_second": 2248, "native_margin": 0.25, "eager": 2249, "eager_top": 2249, "eager_second": 2248, "eager_margin": 0.25}
+{"case": "int8-1274", "step": 700, "native": 401, "native_top": 401, "native_second": 400, "native_margin": 0.5625, "eager": 401, "eager_top": 401, "eager_second": 400, "eager_margin": 0.5625}
+{"case": "bf16-534", "step": 101, "native": 397, "native_top": 397, "native_second": 398, "native_margin": 0.0, "eager": 398, "eager_top": 398, "eager_second": 397, "eager_margin": 0.125}
+{"case": "bf16-534", "step": 198, "native": 2007, "native_top": 2007, "native_second": 2013, "native_margin": 0.0, "eager": 2007, "eager_top": 2007, "eager_second": 2013, "eager_margin": 0.0}

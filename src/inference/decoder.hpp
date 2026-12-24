@@ -38,6 +38,7 @@ class Decoder {
 public:
     explicit Decoder(std::shared_ptr<const Model> model);
     ~Decoder();
+    // Diagnostic replay forces the first forced.size() choices, then resumes normal selection.
     Result generate(const Request& request, Trace* trace = nullptr,
                     std::span<const int> forced = {});
     std::size_t workspace_bytes() const;

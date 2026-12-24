@@ -169,7 +169,38 @@ void check_errors(const json& error, double max_abs, double rmse) {
     require(error.at("max_abs") <= max_abs && error.at("rmse") <= rmse, "numerical regression");
 }
 
-bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json report, bool probe = false) {
+// Compare adjacent interventions on the same reference history. Between
+// disagreements, greedy native decoding already follows the reference.
+json interventions(Decoder& decoder, const Request& request, std::span<const int> choices,
+                   std::span<const BF> scores, const Trace& trace, const Result& free,
+                   const Result& forced) {
+    json runs = json::array();
+    Result previous = free;
+    for (int i = 0; i < int(choices.size()); ++i) {
+        const auto actual = row(trace.logits, i), ref = row(scores, i);
+        const int token = choose_cpu(actual);
+        require(token >= 0, "nonfinite replay");
+        if (token == choices[i]) continue;
+        const auto prefix = choices.first(i + 1);
+        auto next = decoder.generate(request, nullptr, prefix);
+        // Only complete music probes with visible (untrimmed) forks.
+        require(previous.tokens.size() >= prefix.size() && next.tokens.size() >= prefix.size() &&
+                std::equal(choices.begin(), choices.begin() + i, previous.tokens.begin()) &&
+                previous.tokens[i] == token && std::equal(prefix.begin(), prefix.end(), next.tokens.begin()),
+                "unexpected branch or trimmed fork");
+        require(next.stop == forced.stop && next.complete + (next.stop == Stop::eos) == int(next.tokens.size()),
+                "incomplete branch");
+        runs.push_back({{"step", i}, {"reference", choices[i]}, {"native", token},
+                        {"ref_ranks", ranks(ref, choices[i], token)}, {"native_ranks", ranks(actual, choices[i], token)},
+                        {"logits", errors<BF>(ref, actual)}, {"tokens", next.tokens}});
+        previous = std::move(next);
+    }
+    matching(previous, forced);
+    return runs;
+}
+
+bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json report, bool probe = false,
+            bool diagnose = false) {
     auto encoder = read<float>(file, "encoder", {1500, 768});
     const auto prompt = ids(file, "prompt"), choices = ids(file, "ids");
     const auto blocks = read<float>(file, "blocks", {6, prompt.size(), 768});
@@ -203,7 +234,27 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
     }
     report["forced_differences"] = mismatches;
     r.budget = probe ? capacity : silence ? 64 : key == "short-0" ? 256 : 1024;
-    const auto free = decoder.generate(r);
+    Trace native;
+    const auto free = decoder.generate(r, diagnose ? &native : nullptr);
+    if (diagnose) {
+        // Retain the leading scores for the reverse (native-history) control.
+        for (int i = 0; i < free.steps; ++i) {
+            const auto values = row(native.logits, i);
+            const int token = choose_cpu(values);
+            require(token >= 0 && (i >= int(free.tokens.size()) || token == free.tokens[i]),
+                    "free trace disagrees with selection");
+            const auto top = ranks(values, token, token);
+            report["free_ranks"].push_back({token, top["top"], top["second"], top["margin"]});
+        }
+        double peak = -1;
+        for (std::size_t j = 0; j < scores.size(); ++j) {
+            const double delta = std::abs(float(scores[j]) - float(trace.logits[j]));
+            if (delta <= peak) continue;
+            peak = delta;
+            report["peak"] = {{"step", j / vocabulary}, {"id", j % vocabulary},
+                              {"reference", float(scores[j])}, {"native", float(trace.logits[j])}};
+        }
+    }
     if (!probe) {
         for (int poll : {1, 4, 8}) {
             r.poll = poll;
@@ -225,6 +276,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
             }
         }
     }
+    if (diagnose) report["branches"] = interventions(decoder, r, choices, scores, trace, free, forced);
     report["prompt"] = prompt.size();
     report["reference_steps"] = choices.size();
     report["steps"] = free.steps;
@@ -271,7 +323,15 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
             catch (const std::invalid_argument&) { rejected = true; }
             require(rejected, "invalid prompt accepted");
         }
+        // Resume native selection inside a polling group and across a poll.
         auto guarded = Request::bulk(encoder, prompt);
+        matching(free, decoder.generate(guarded, nullptr, std::span(choices).first(5)));
+        for (auto invalid : {std::vector<int>{-1}, {vocabulary}, {193, 428, 405}}) {
+            bool rejected = false;
+            try { decoder.generate({encoder, prompt, 2}, nullptr, invalid); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            require(rejected, "invalid replay prefix accepted");
+        }
         // Preserve a complete note event before the suspect suffix. A fresh
         // request must ignore all old KV and repetition state.
         std::vector<int> repeated{193, 428, 405};
@@ -351,11 +411,12 @@ void measure(Decoder& decoder, SafeFile& file, const std::string& key, const jso
 
 int main(int argc, char** argv) try {
     const std::string_view action = argc > 1 ? argv[1] : "";
-    const bool windows = action == "--generate" || action == "--compare";
+    const bool diagnose = action == "--diagnose";
+    const bool windows = action == "--generate" || action == "--compare" || diagnose;
     const bool suite = action == "--verify" || action == "--strict" || action == "--bench";
     if (!(windows && argc >= 4) && !(suite && argc == 4))
         throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench MODEL FIXTURE_DIR"
-                                    " or --generate|--compare MODEL WINDOW [WINDOW ...]");
+                                    " or --generate|--compare|--diagnose MODEL WINDOW [WINDOW ...]");
     const bool bench = action == "--bench";
     bool exact = true;
     auto model = std::make_shared<Model>(Model::load(argv[2]));
@@ -366,8 +427,8 @@ int main(int argc, char** argv) try {
         for (int i = 3; i < argc; ++i) {
             const auto key = std::filesystem::path(argv[i]).stem().string();
             SafeFile file(argv[i]);
-            if (action == "--compare") {
-                if (!verify(decoder, file, key, {{"case", key}, {"precision", mode}}, true))
+            if (action == "--compare" || diagnose) {
+                if (!verify(decoder, file, key, {{"case", key}, {"precision", mode}}, true, diagnose))
                     exact = false;
                 continue;
             }
