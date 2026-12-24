@@ -1,8 +1,21 @@
 # Orpheus
 
-Orpheus is a piano transcription project built around Aria-AMT. The first goal is a native C++20/CUDA engine that converts WAV recordings to MIDI. The longer-term goal is to show notes as a pianist plays and refine the transcription as more audio arrives.
+Orpheus transcribes piano recordings to MIDI with a native C++20/CUDA implementation of Aria-AMT. It runs offline on Windows with an NVIDIA GPU. Live microphone transcription is planned.
 
-Start with the [native build and tests](docs/development.md), then [prepare the model](docs/model-format.md) and [run the decoder](docs/decoder.md). M4 generates tokens from saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. The [experimental M6 window API and CLI](docs/m6.md) now transcribe up to 30 seconds of 16 kHz mono PCM or WAV into timed events. They report up to 20 seconds of output and use the remaining audio as context. See the [M6 validation](benchmarks/native/m6.md) and [final numerical review](benchmarks/native/m6-closeout.md) for the remaining token and pedal differences. File stitching and MIDI export remain future work.
+## Transcribe a recording
+
+Follow the [native build](docs/development.md) and [model preparation](docs/model-format.md) instructions once. From a PowerShell prompt in the repository root, run
+
+~~~powershell
+.\orpheus.cmd transcribe "performance.wav" -o "performance.mid" --json "performance.json"
+.\orpheus.cmd --help
+~~~
+
+Use WAV, FLAC or MP3 at 16–96 kHz, mono or stereo. The launcher uses the Release executable and the local prepared INT8 weights. Use `--model` for a different prepared file. JSON is optional. MIDI retains the predicted sustained note endings. Pedal changes are in JSON. See the [file and session APIs](docs/m7.md) and [M7 results](benchmarks/native/m7-files.md).
+
+## Earlier milestones
+
+M4 [runs the decoder](docs/decoder.md) on saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. The [experimental M6 window API and CLI](docs/m6.md) transcribe up to 30 seconds of 16 kHz mono PCM or WAV into timed events. See the [M6 validation](benchmarks/native/m6.md) and [final numerical review](benchmarks/native/m6-closeout.md) for the remaining token and pedal differences.
 
 [M5.0](benchmarks/native/m5-parity.md) traces the two open musical discrepancies through matched token histories. [M5.1](benchmarks/native/m5.md) measures the eager decoder. [M5.2](benchmarks/native/m5-graphs.md) compares a full-capacity graph (C1) with the default bucketed graphs (C2). The [replay experiment](benchmarks/native/m5-replay.md) tests single steps, fixed groups of four and bounded GPU loops.
 

@@ -60,7 +60,7 @@ The session may skip inference only when no note is active, the pedal is up and 
 
 1. **Exact silence.** Before running the frontend, bypass an idle window when all valid PCM samples are zero. Check the whole window so padding or a quiet tail cannot hide earlier music.
 2. **Background noise.** Share the [M7 adaptive detector](docs/m7.md#q61-shared-adaptive-silence-detection) between file and live sessions. Estimate the noise floor from frame energy and peaks. Run inference when activity is uncertain. Keep a rolling buffer while idle and include audio from before wake-up so the first quiet attack survives. Tune the detector on room noise, soft notes and decays.
-3. **Repetitive output.** The [M4 bulk decoder](docs/decoder.md#repetition-guard) flags pedal loops on the GPU and withholds the suspect suffix from the usable prefix. Keep raw reference generation available. The future session layer must preserve unresolved state and handle recovery.
+3. **Repetitive output.** The [M4 bulk decoder](docs/decoder.md#repetition-guard) flags pedal loops on the GPU and withholds the suspect suffix from the usable prefix. Keep raw reference generation available. The [offline session](docs/m7.md#q63-recover-incomplete-windows) retries an adjusted request or reports a gap.
 
 Test each safeguard separately against [the silence and partial-window failures](benchmarks/experiment1.md). Measure work skipped and false stops. Check for missed soft attacks, lost note endings, stuck notes and dropped pedal changes, including genuine repeated pedaling. Choose thresholds from these tests.
 
@@ -160,7 +160,7 @@ Resolve the kernel plan before sizing scratch storage and capturing graphs. Chec
 
 ### Decision 6 · Layered C++20 API
 
-Expose `Engine` and `Session` through the C++ library. Keep model storage, workspace, CUDA and platform types private. The CLI is a library client. Defer language bindings until an integration needs them.
+Use `WindowTranscriber` as the reusable engine and `Session` for one recording through the [C++ API](include/orpheus/transcription.hpp). Keep model storage, workspace, CUDA and platform types private. The CLI is a library client. Defer language bindings until an integration needs them.
 
 | Layer | Contract |
 | --- | --- |
@@ -192,7 +192,7 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 ## Decisions deferred until measurement
 
-- **M7 audio resampling.** Evaluate [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) for input quality. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
+- **M7 audio resampling.** Use [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) by default. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
 
 - **M6 Q4 and Q5. Optimize the encoder later.** Keep the cuBLAS convolution and existing multi-query noncausal attention baselines for M6. After measuring the integrated path, revisit [both kernels independently](docs/m6.md#deferred-kernel-optimization), including layout costs and full-window correctness.
 

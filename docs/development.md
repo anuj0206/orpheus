@@ -9,7 +9,7 @@ ctest --preset release
 .\build\native\release\orpheus-bench.exe
 ```
 
-Use `debug` in place of `release` for debugging. Each preset has a separate tree under `build/native`. Disable tests with `-DBUILD_TESTING=OFF` or benchmarks with `-DORPHEUS_BUILD_BENCHMARKS=OFF`. CMake looks for nlohmann_json 3.12 and otherwise downloads a hash-pinned archive on first configure. No checkpoint, Python interpreter or sibling project is required for the default tests. See [model preparation](model-format.md) to enable the full GPU weight tests.
+Use `debug` in place of `release` for debugging. Each preset has a separate tree under `build/native`. Disable tests with `-DBUILD_TESTING=OFF` or benchmarks with `-DORPHEUS_BUILD_BENCHMARKS=OFF`. CMake downloads the hash-pinned miniaudio 0.11.23 header and looks for nlohmann_json 3.12, fetching a pinned archive when needed. For an offline miniaudio build, pass `-DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=<directory containing miniaudio.h>`. No checkpoint, Python interpreter or sibling project is required for the default tests. See [model preparation](model-format.md) to enable the full GPU weight tests and [M7](m7.md) to run the file CLI.
 
 On the original development machine the toolkit and build tools live under the ignored `build/` directory. In an x64 developer PowerShell at the repository root, set these paths before the commands above. Keep this local toolchain when cleaning native builds.
 
