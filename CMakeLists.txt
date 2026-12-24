@@ -38,6 +38,8 @@ add_library(orpheus STATIC
     src/runtime/device.cpp
     src/model/model.cpp
     src/ops/linear.cpp
+    src/ops/audio.cpp
+    src/cuda/kernels/frontend.cu
     src/inference/policy.cpp
     src/inference/decoder.cpp
     src/cuda/kernels/select.cu
@@ -45,7 +47,7 @@ add_library(orpheus STATIC
     src/cuda/kernels/pointwise.cu
     src/cuda/kernels/projection.cu)
 target_include_directories(orpheus PRIVATE src)
-target_link_libraries(orpheus PRIVATE CUDA::cudart CUDA::cublas orpheus-format)
+target_link_libraries(orpheus PRIVATE CUDA::cudart CUDA::cublas CUDA::cufft orpheus-format)
 
 function(orpheus_program target source)
     add_executable(${target} ${source})
@@ -105,6 +107,13 @@ if(BUILD_TESTING)
         set_tests_properties(attention_reference PROPERTIES LABELS "gpu;reference" RESOURCE_LOCK gpu TIMEOUT 120)
     endif()
     set(ORPHEUS_DECODER_FIXTURES "" CACHE PATH "Trace directory from tests/reference/decoder.py")
+    set(ORPHEUS_AUDIO_FIXTURES "" CACHE PATH "Native audio references from tests/reference/m6_audio.py")
+    orpheus_program(test_audio tests/audio.cpp)
+    target_include_directories(test_audio PRIVATE benchmarks/native)
+    if(ORPHEUS_AUDIO_FIXTURES)
+        add_test(NAME audio_reference COMMAND test_audio "${ORPHEUS_AUDIO_FIXTURES}")
+        set_tests_properties(audio_reference PROPERTIES LABELS "gpu;reference" RESOURCE_LOCK gpu TIMEOUT 180)
+    endif()
     orpheus_program(test_model tests/model.cpp)
     orpheus_program(test_preview tests/preview.cpp)
     target_include_directories(test_preview PRIVATE benchmarks/native)
