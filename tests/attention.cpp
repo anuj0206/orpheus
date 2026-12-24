@@ -27,7 +27,8 @@ struct Reference {
     int checked = 0;
     double worst = 0;
 
-    void verify(int query, int visible, const BF* actual) {
+    // All variants on the same input share one FP64 calculation.
+    void verify(int query, int visible, const BF* actual, int count = 1) {
         std::vector<double> scores(visible);
         for (int head = 0; head < channels; head += width) {
             const auto* q = rows + query * packed + head;
@@ -47,16 +48,19 @@ struct Reference {
             }
             for (int j = 0; j < width; ++j) {
                 const double expected = output[j] / sum;
-                const double result = float(actual[head + j]);
-                const double error = std::abs(expected - result);
-                // One BF16 rounding plus a small FP32 reduction allowance.
-                if (!std::isfinite(result) || error > 1e-5 + 0.004 * std::abs(expected)) {
-                    std::cerr << "query=" << query << " visible=" << visible << " channel="
-                              << head + j << " expected=" << expected << " got=" << result << '\n';
-                    throw std::runtime_error("attention differs from FP64");
+                for (int row = 0; row < count; ++row) {
+                    const double result = float(actual[row * channels + head + j]);
+                    const double error = std::abs(expected - result);
+                    // One BF16 rounding plus a small FP32 reduction allowance.
+                    if (!std::isfinite(result) || error > 1e-5 + 0.004 * std::abs(expected)) {
+                        std::cerr << "query=" << query << " visible=" << visible << " row=" << row
+                                  << " channel=" << head + j << " expected=" << expected
+                                  << " got=" << result << '\n';
+                        throw std::runtime_error("attention differs from FP64");
+                    }
+                    worst = std::max(worst, error);
+                    ++checked;
                 }
-                worst = std::max(worst, error);
-                ++checked;
             }
         }
     }
@@ -175,8 +179,7 @@ int main(int argc, char** argv) try {
             attention(Attention::causal, query, keys, values, out.slice<0>(count++, 1), stream,
                       index.data(), config, scratch.span());
         read(count);
-        for (int i = 2; i < count; ++i) ref.verify(last, n, result.data() + i * channels);
-        ref.verify(last, n, result.data());
+        ref.verify(last, n, result.data(), count);
         for (int i = 0; i < channels; ++i) REQUIRE(float(result[i]) == float(result[i + channels]));
         filled = n;
     }
@@ -198,12 +201,11 @@ int main(int argc, char** argv) try {
     read(prompt);
     for (int i = 0; i < prompt * channels; ++i) REQUIRE(float(result[i]) == float(prefill[i]));
 
-    for (auto config : variants) {
-        attention(Attention::causal, q.slice<0>(prompt - 1, 1), keys, values, out.slice<0>(0, 1),
-                  stream, index.data(), config, scratch.span());
-        read(1);
-        ref.verify(prompt - 1, prompt, result.data());
-    }
+    for (int i = 0; i < std::size(variants); ++i)
+        attention(Attention::causal, q.slice<0>(prompt - 1, 1), keys, values, out.slice<0>(i, 1),
+                  stream, index.data(), variants[i], scratch.span());
+    read(std::size(variants));
+    ref.verify(prompt - 1, prompt, result.data(), std::size(variants));
 
     // Multi-query suffix after a long prefix, ending at the final physical slot.
     constexpr int suffix = 5;
@@ -224,11 +226,11 @@ int main(int argc, char** argv) try {
     for (int i : {0, 1, 127, 256, 438}) ref.verify(i, 1500, result.data() + i * channels);
 
     auto query = q.slice<0>(0, 1), dest = out.slice<0>(0, 1);
-    for (auto config : variants) {
-        attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, config, scratch.span());
-        read(1);
-        ref.verify(0, 1500, result.data());
-    }
+    for (int i = 0; i < std::size(variants); ++i)
+        attention(Attention::cross, query, cross_k, cross_v, out.slice<0>(i, 1), stream,
+                  nullptr, variants[i], scratch.span());
+    read(std::size(variants));
+    ref.verify(0, 1500, result.data(), std::size(variants));
     // A misaligned query must fall back without violating the paired-load contract.
     DeviceBuffer<BF> shifted(channels + 1);
     shifted.upload(std::span(input).first(channels), stream, 1);
