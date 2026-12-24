@@ -113,13 +113,87 @@ void verify(const std::shared_ptr<const Model>& model, const std::filesystem::pa
     std::cout << mode << " eager, C1 and C2 agree across polls and boundaries\n";
 }
 
+double elapsed(Clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+// Time the complete preparation with a resident model, including the first
+// replay of each graph. Rotate policies so each occupies each slot equally.
+void preparation(const std::shared_ptr<const Model>& model) {
+    constexpr DecoderOptions policies[] = {
+        {.preparation = GraphPreparation::disabled},
+        {.layout = GraphLayout::single},
+        {},
+        {.preparation = GraphPreparation::full},
+        {.preparation = GraphPreparation::lazy}
+    };
+    constexpr const char* names[] = {"eager", "c1", "c2", "c2-full", "c2-lazy"};
+    for (int round = -1; round < 10; ++round) {
+        for (int i = 0; i < 5; ++i) {
+            const int j = (i + round + 1) % 5;
+            const auto start = Clock::now();
+            Decoder decoder(model, policies[j]);
+            const double ready = elapsed(start);
+            const auto count = decoder.prepared_graphs();
+            const auto warm = Clock::now();
+            decoder.warmup();
+            const double extra = elapsed(warm);
+            if (round < 0) continue;
+            std::cout << json{{"benchmark", "startup"}, {"precision", precision_name(model->precision())},
+                {"round", round}, {"mode", names[j]}, {"initial_graphs", count}, {"ready_ms", ready},
+                {"remaining_ms", extra}, {"total_graphs", decoder.prepared_graphs()}}.dump() << '\n';
+        }
+    }
+}
+
+void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir) {
+    const std::string mode = precision_name(model->precision());
+    Decoders d(model);
+    Decoder* engines[] = {&d.eager, &d.single, &d.bucketed};
+    constexpr const char* names[] = {"eager", "c1", "c2"};
+    // All permutations, twice. Counterbalance ordering across warmed runs.
+    constexpr int orders[][3] = {{0,1,2}, {1,2,0}, {2,0,1}, {2,1,0}, {1,0,2}, {0,2,1}};
+    for (const std::string key : {"short-0", "long-1"}) {
+        Window clip(dir, mode, key);
+        for (bool fixed : {true, false}) {
+            auto request = clip.bulk();
+            if (fixed) request.budget = 64;
+            const auto expected = d.eager.generate(request);
+            require(expected.stop == (fixed ? Stop::budget : key == "short-0" ? Stop::eos : Stop::window),
+                    "unexpected benchmark stop");
+            for (auto* engine : engines) matching(expected, engine->generate(request));
+            for (int round = 0; round < 12; ++round) {
+                for (int j : orders[round % 6]) {
+                    const auto prepared = engines[j]->prepared_graphs();
+                    const auto start = Clock::now();
+                    const auto result = engines[j]->generate(request);
+                    const double wall = elapsed(start);
+                    matching(expected, result);
+                    schedule(result, int(request.prompt.size()), request.poll, 0, j);
+                    require(prepared == engines[j]->prepared_graphs() && result.scheduled == expected.scheduled,
+                            "benchmark not warmed or unequal step count");
+                    std::cout << json{{"benchmark", fixed ? "fixed64" : "window"}, {"case", key},
+                        {"precision", mode}, {"mode", names[j]}, {"round", round}, {"steps", result.steps},
+                        {"scheduled", result.scheduled}, {"poll", request.poll}, {"polls", result.polls},
+                        {"stop", name(result.stop)}, {"wall_ms", wall}, {"replays", result.replays},
+                        {"prefill_ms", result.prefill_ms}, {"decode_ms", result.decode_ms}}.dump() << '\n';
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc != 4 || std::string_view(argv[1]) != "--verify")
-        throw std::invalid_argument("usage: orpheus-graphs --verify MODEL FIXTURE_DIR");
+    const std::string_view action = argc > 1 ? argv[1] : "";
+    if (!(argc == 4 && (action == "--verify" || action == "--bench")) &&
+        !(argc == 3 && action == "--startup"))
+        throw std::invalid_argument("usage: orpheus-graphs --verify|--bench MODEL FIXTURE_DIR or --startup MODEL");
     auto model = std::make_shared<Model>(Model::load(argv[2]));
-    verify(model, argv[3]);
+    if (action == "--startup") preparation(model);
+    else if (action == "--bench") benchmark(model, argv[3]);
+    else verify(model, argv[3]);
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

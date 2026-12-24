@@ -1,4 +1,4 @@
-# M4 · Native decoding from saved features
+# Native decoding from saved features
 
 [Results and review questions](../benchmarks/native/m4.md) · [Internal C++ API](../src/inference/decoder.hpp) · [Reference and benchmark driver](../benchmarks/native/decoder.cpp)
 
@@ -15,6 +15,26 @@ $decoder = ".\build\native\release\orpheus-decoder.exe"
 
 Each JSON line contains the input stem, precision, number of choices, stopping reason, generated IDs after trimming and `complete`, the count of leading IDs in usable complete events. Only consume `tokens[:complete]`. The remaining IDs can include EOS, a partial event or a suspected repetition. Treat budget, context and repetition stops as incomplete windows. Bulk generation processes subsequent windows and exits 3 if any window was incomplete. Nonfinite logits produce an error and exit 1.
 
+## CUDA Graph replay
+
+The default decoder uses C2 and prepares the 128, 256, 512 and 1,024 position graphs during construction. The 2,048 and 4,096 graphs are captured on demand and kept for subsequent windows. Call `warmup()` before a latency-sensitive session to finish the remaining graphs, or choose Full at construction. This covers the selected decoder's single-token graphs only. Repeated warmup calls are safe between requests.
+
+~~~cpp
+using namespace orpheus::inference;
+Decoder automatic(model);  // C2
+automatic.warmup();        // optional
+Decoder full(model, {.preparation = GraphPreparation::full});
+Decoder single(model, {.layout = GraphLayout::single}); // C1
+Decoder lazy(model, {.preparation = GraphPreparation::lazy});
+Decoder eager(model, {.preparation = GraphPreparation::disabled});
+~~~
+
+These are alternative configurations. Each decoder has its own workspace and graph executables. All buckets within one decoder share the weights, buffers and KV allocation. Captured addresses must remain valid until the stream drains. Capture or launch failures surface as errors. Use Disabled for the explicit eager control.
+
+Prefill and forced diagnostic steps use eager kernels. Free steps replay one graph per token, including the GPU selection and stopping policy. Optional trace copies run outside capture. Each result counts launches per capacity in `replays`, including queued work past a stop. During a polling group the host selects a bucket using the prompt length plus the scheduled choice index. Stopped device state prevents later queued steps from updating KV or publishing choices.
+
+The native `--generate`, `--verify` and `--strict` commands use the C2 default. The original `--bench`, `--bench-bulk`, `--profile`, `--compare` and `--diagnose` commands preserve their eager baselines. For interleaved eager, C1 and C2 runs, use [the graph benchmark](../benchmarks/native/m5-graphs.md).
+
 ## Repetition guard
 
 `Request::bulk` enables the GPU guard and polls every four choices. The plain C++ request keeps the guard off and polls every choice for reference comparisons. `--generate` uses bulk mode. The benchmark and strict comparison use raw generation. The verification suite exercises both paths.
@@ -28,7 +48,7 @@ On detection, the device sets `Stop::repetition` and prevents further sequence a
 - `Decoder` owns one single-caller workspace and shares an immutable model. Keep the same CUDA device current. `generate` borrows host inputs until it returns and produces owned output. Polling options are 1, 4 and 8.
 - Every window rewrites cross KV for all six blocks and processes the entire prompt. Valid self KV length starts over, so stale storage is inaccessible. The last prefill row yields choice zero. Each further step appends the previous choice to the self cache, attends to its valid prefix and reuses the window's cross KV.
 - The GPU stores the sequence, position, logical length, choice count and stop reason. The position is also the valid self KV count before the next step. Queued steps after a stop can run scratch computations. They skip token and KV writes. The host observes cancellation between groups. The library drains its stream before returning.
-- A 72 MiB self cache and 26.37 MiB cross cache persist across calls. One arena holds FP32 residual and normalized rows, BF16 intermediates, logits, reusable INT8 unpack space and a dedicated cuBLAS workspace. Encoder staging shares temporary storage with decoder activations. The measured explicit workspace is 166.90 MiB including caches and control buffers. CUDA context, library internals and host diagnostics are excluded.
+- A 72 MiB self cache and 26.37 MiB cross cache persist across calls. One arena holds FP32 residual and normalized rows, BF16 intermediates, logits, reusable INT8 unpack space and a dedicated cuBLAS workspace. Encoder staging shares temporary storage with decoder activations. The measured explicit workspace is 166.90 MiB including caches and control buffers. CUDA context, graph executables, library internals and host diagnostics are excluded.
 - [Selection](../src/cuda/kernels/select.cu) rejects nonfinite logits. It rounds the 1.05 multiplier on pedal-off ID 389 back to BF16, breaks ties by smaller ID, and rounds the probability-weighted local ID to nearest even. The local set includes the winner and IDs at least 392 within two bins. This last adjustment can change the token even when the top two scores agree across implementations.
 - EOS (1) is retained. A timestamp at or beyond 20 seconds (ID 2418) ends generation and removes the opener preceding it without trimming the prompt. The 4096-slot cache supports index 4095. As in upstream batch-one inference, generation reserves the final sequence slot for padding. It returns a context stop at length 4095. It never returns padding as music.
 

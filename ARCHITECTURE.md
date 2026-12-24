@@ -90,7 +90,7 @@ Preallocate one scratch arena per workspace for temporary tensors and library wo
 
 Write one explicit C++ implementation and keep eager execution available for validation and profiling. Start with one compute stream. Capture the single-token decoder step first, after validating eager generation. Keep the frontend, encoder and prefill eager initially. Both replay strategies read the current token, position, valid length and stop state from stable device storage.
 
-**M5.2 Q2 · Graph layout.** Build both configurations on the same replay path. Use C2 by default and keep C1 as an explicit benchmark control. The first implementation replays one token per launch to isolate layout costs. The choice of loop strategy remains open.
+**M5.2 Q2 · Graph layout.** Build both configurations on the same replay path. Use C2 by default and keep C1 as an explicit benchmark control. The [first measurements](benchmarks/native/m5-graphs.md) use one token per launch to isolate layout costs. The choice of loop strategy remains open.
 
 - **C1, single graph.** Capture only the 4,096-position configuration. Let attention kernels bound work using the actual valid length.
 - **C2, default.** Capture graphs with self-attention capacities of 128, 256, 512, 1,024, 2,048 and 4,096 positions. Share the full KV allocation. Choose the smallest bucket covering the valid length including the new key, and mask unused positions. Track scheduled positions on the host so a group of queued steps can switch graphs at a boundary without an extra status read. Device stop checks still apply to every step.
@@ -108,7 +108,7 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 An optional warmup call can finish preparing the remaining graphs before recording starts. Repeated calls reuse prepared graphs. Full preparation covers the active decoder configuration only. The initial Automatic policy prepares C2 through 1,024 positions, covering both M5.1 windows. Revisit that cutoff after measuring first-use delays.
 
-**Startup and first-use benchmark (planned).** Compare Automatic and Full against Lazy and Disabled with the same weights, workspace, kernels and polling policy. Run C1 and C2 separately. For C1, Automatic and Full should coincide.
+**Startup and first-use benchmark.** The [initial constructor timings](benchmarks/native/m5-graphs.md#preliminary-preparation-costs) cover a resident model. Compare Automatic and Full against Lazy and Disabled with the same weights, workspace, kernels and polling policy. Run C1 and C2 separately. For C1, Automatic and Full should coincide.
 
 1. Measure wall time from process start to ready and separately from decoder construction to ready with the model already loaded. Record the total time for the entire graph set, including library warmup, capture, instantiation, upload, first replay, synchronization and state reset. Report per-graph costs, peak and retained device memory, and the incremental cost over Disabled. Repeat in fresh processes and with a resident model.
 2. Measure the first request and first visit to each capacity against the same requests on a warmed decoder. Exercise every boundary, including 2,048 and 4,096 capacity, since the [M5.1 windows](benchmarks/native/m5.md) only reach the 1,024 bucket. Report median, p95 and worst observed update delay, along with graph creation counts during generation. Verify zero new graphs under Full and exact eager output after warmup.

@@ -1,6 +1,7 @@
 #include "check.hpp"
 #include "core/scratch_arena.hpp"
 #include "core/tensor_view.hpp"
+#include "runtime/graph.hpp"
 
 #include <array>
 #include <cstdint>
@@ -72,6 +73,35 @@ int main() try {
     REQUIRE((output == std::array<int, 4>{1,2,21,22}));
     REQUIRE((cleared == std::array<int, 4>{}));
     REQUIRE((roundtrip == std::array<int, 8>{1,2,3,4,21,22,7,8}));
+
+    // A failed capture must give the stream back. Replays must see new inputs
+    // at the original addresses, including after the host has changed them.
+    Graph graph;
+    static_assert(!std::is_copy_constructible_v<Graph>);
+    expect_error<std::logic_error>([&] { graph.launch(producer); });
+    auto enqueue = [&] {
+        copy_prefix<<<2, 2, 0, producer.get()>>>(prefix.data(), first.data(), int(prefix.stride(0)));
+        check(cudaGetLastError());
+    };
+    expect_error<std::runtime_error>([&] {
+        graph.capture(producer, [&] {
+            enqueue();
+            throw std::runtime_error("injected capture failure");
+        });
+    });
+    REQUIRE(!graph.ready());
+    graph.capture(producer, enqueue);
+    REQUIRE(graph.ready());
+    expect_error<std::logic_error>([&] { graph.capture(producer, enqueue); });
+    for (int value : {42, 73}) {
+        values[0] = value;
+        buffer.upload(values, producer);
+        graph.launch(producer);
+        check(cudaMemcpyAsync(output.data(), first.data(), first.size_bytes(),
+                              cudaMemcpyDeviceToHost, producer.get()));
+        producer.synchronize();
+        REQUIRE((output == std::array<int, 4>{value,2,5,6}));
+    }
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
