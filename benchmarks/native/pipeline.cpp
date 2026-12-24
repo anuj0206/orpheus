@@ -11,6 +11,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 using namespace orpheus;
 using namespace orpheus::inference;
@@ -31,6 +32,7 @@ struct Input {
     std::vector<int> prompt;
     int budget = capacity;
     bool live = false;
+    std::optional<PreviewLimit> limit{};
 };
 
 Input fixture_input(const std::string& key, const std::string& precision) {
@@ -66,6 +68,7 @@ Pass run(Decoder& decoder, const Input& in, AudioProfile* profile = nullptr, boo
         if (!pass.previews++ && !snapshot.empty()) pass.preview_ms = elapsed(start);
     });
     request.budget = in.budget;
+    request.preview_limit = in.limit;
     request.profile = profile;
 #ifdef ORPHEUS_PROFILE_DECODER
     if (trace) {
@@ -92,6 +95,122 @@ Pass run(Decoder& decoder, const Input& in, AudioProfile* profile = nullptr, boo
 json split(const AudioProfile& p) {
     return {{"frontend", p.frontend_ms}, {"conv", p.convolution_ms}, {"blocks", p.encoder_blocks_ms},
             {"cross_kv", p.cross_kv_ms}, {"prompt", p.prompt_ms}};
+}
+
+// M8.2 uses a fixed 30 s origin. Feed back only interval events from the
+// preceding update. Never use the full-context transcript to build a prompt.
+std::vector<int> interval(const Result& r, int begin, int end) {
+    const auto events = parse_events(std::span(r.tokens).first(r.complete));
+    std::vector<int> ids;
+    auto pos = r.tokens.begin();
+    for (const auto& e : events) {
+        auto next = pos + (e.kind == WindowEvent::Kind::note_on ? 3 : 2);
+        if (begin <= e.time_ms && e.time_ms < end) ids.insert(ids.end(), pos, next);
+        pos = next;
+    }
+    return ids;
+}
+
+void set_limit(Input& in, char mode, int end, int lookahead) {
+    in.budget = capacity;
+    in.limit.reset();
+    switch (mode) {
+    case 'R': break;
+    case 'A': in.limit = PreviewLimit{end}; break;
+    case 'B': in.limit = PreviewLimit{end + lookahead}; break;
+    case 'C': in.limit = PreviewLimit{end, 4}; break;
+    case 'D': in.budget = 16; break;
+    default: throw std::invalid_argument("unknown preview rule");
+    }
+}
+
+void rolling(Decoder& decoder, const std::string& id, int lookahead, int count,
+             const std::string& rules, const std::string& action, int offset) {
+    const bool trace = action == "capture", profile = action == "profile", paced = action == "paced";
+    require(count >= 1 && count <= 200 && (lookahead == 100 || lookahead == 150), "invalid update grid");
+    const bool frozen = action == "frozen";
+    require(!rules.empty() && (frozen || rules.size() == 1 || rules[0] == 'R'), "expected reference first");
+    require(action == "screen" || frozen || rules.size() == 1, "profile one rule at a time");
+    // Reuse the exact same unrestricted histories for additional candidates.
+    // Avoid regenerating long runs of tokens in zero padding on every pass.
+    std::vector<std::vector<int>> history;
+    if (frozen) {
+        std::ifstream source("build/m82/check-" + std::to_string(lookahead) + ".jsonl");
+        std::string line;
+        while (std::getline(source, line)) {
+            const auto row = json::parse(line);
+            if (row.value("id","") != id || row.at("rule") != "R") continue;
+            const int end = row.at("end");
+            require(end == 10050+50*history.size() && row.at("lookahead") == lookahead,
+                    "inconsistent audio history");
+            Result ref;
+            ref.tokens = row.at("tokens").get<std::vector<int>>();
+            ref.complete = row.at("complete");
+            require(ref.complete >= 0 && std::size_t(ref.complete) <= ref.tokens.size(), "bad reference");
+            history.push_back(interval(ref, end-50, end));
+        }
+        require(history.size() == count, "missing reference histories");
+    }
+    SafeFile data(Path("build/m82") / (id + ".safetensors"));
+    Input in{id, read<float>(data,"initial",{10100*16}), ids(data,"prompt"), capacity, true};
+    in.pcm.resize(window_size);
+    const auto chunks = read<float>(data,"chunks",{201,808});
+    auto append = [&](int j) {
+        std::copy_n(chunks.begin()+j*808, 808, in.pcm.begin()+(10150+j*50)*16-808);
+    };
+    if (lookahead == 150) append(0);
+    if (!offset) {
+        append(int(lookahead == 150));
+        set_limit(in, rules[0], 10050, lookahead);
+        for (int j = 0; j < 3; ++j) run(decoder, in);
+    }
+    AudioProfile markers;
+    const auto origin = Clock::now();
+    for (int i = 0; i < count; ++i) {
+        const int end = 10050+i*50;
+        const auto release = origin + std::chrono::milliseconds(50*i);
+        if (paced) std::this_thread::sleep_until(release);
+        const auto begin = Clock::now();
+        const auto wait_ms = std::chrono::duration<double, std::milli>(begin-release).count();
+        append(i+int(lookahead == 150));
+        const auto input_ms = elapsed(begin);
+        std::vector<Pass> passes(rules.size());
+        for (std::size_t j = 0; j < rules.size(); ++j) {
+            const auto k = (i+offset+j)%rules.size();
+            set_limit(in, rules[k], end, lookahead);
+            passes[k] = run(decoder, in, nullptr, trace);
+        }
+        const auto prompt_size = in.prompt.size();
+        const auto merge = Clock::now();
+        auto update = frozen ? history[i] : interval(passes.front().answer, end-50, end);
+        const auto merge_ms = elapsed(merge);
+        // Keep timing passes free of extra markers. Profile the selected policy
+        // on a second pass with exactly the same audio and history.
+        json stages;
+        if (profile) {
+            const auto measured = run(decoder, in, &markers);
+            matching(passes.front().answer, measured.answer);
+            stages = split(markers);
+            stages["decode"] = measured.answer.decode_ms;
+            stages["wall"] = measured.wall_ms;
+        }
+        const auto feed = Clock::now();
+        in.prompt.insert(in.prompt.end(), update.begin(), update.end());
+        const auto history_ms = merge_ms + elapsed(feed);
+        const auto ready_ms = elapsed(release);
+        for (std::size_t j = 0; j < rules.size(); ++j) {
+            const auto& p = passes[j];
+            const auto& r = p.answer;
+            require(r.stop != Stop::nonfinite && r.stop != Stop::context, "unexpected decoder failure");
+            auto row = p.describe();
+            row.update({{"id",id},{"end",end},{"lookahead",lookahead},{"rule",rules.substr(j,1)},
+                        {"prompt_tokens",prompt_size},{"limited",r.preview_limited},
+                        {"complete",r.complete},{"tokens",r.tokens}});
+            if (profile) row.update({{"stages",stages},{"input",input_ms},{"history",history_ms}});
+            if (paced) row.update({{"wait",wait_ms},{"ready",ready_ms}});
+            std::cout << row.dump() << std::endl;
+        }
+    }
 }
 
 void window(Decoder& decoder, const Input& in, int repeats, bool trace) {
@@ -210,7 +329,7 @@ void file(Decoder& decoder, const Path& input, AudioProfile* markers, const Path
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|audit [args]");
+    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|ordered-files|audit|screen|profile|paced|capture [args]");
     const std::string policy(argv[2]), action(argv[3]);
     require(policy == "full" || policy == "lazy" || policy == "eager", "bad graph policy");
     const auto start = Clock::now();
@@ -221,6 +340,13 @@ int main(int argc, char** argv) try {
     const double loaded = elapsed(start);
     DecoderOptions options;
     options.audio_input = true;
+    const bool updates = action == "screen" || action == "frozen" || action == "profile" ||
+                         action == "capture" || action == "paced";
+    if (updates) {
+        require(argc >= 8, "expected rules, updates, lookahead and recording IDs");
+        options.encoder_attention = options.prompt_cross = ops::MultiRow::compensated;
+    }
+    if (action == "ordered-files") options = DecoderOptions::offline_window(device_profile());
     // Keep the measured Full C2 attention plan even for startup controls.
     // Otherwise eager and explicit warmup also switch attention kernels.
     if (policy != "full") options.attention = options.resolve_attention(device_profile());
@@ -240,7 +366,12 @@ int main(int argc, char** argv) try {
                       {"setup",built-loaded}, {"warmup",ready-built}, {"ready",ready},
                       {"graphs",decoder.prepared_graphs()}, {"workspace",decoder.workspace_bytes()},
                       {"model",model->payload().size()}}.dump() << std::endl;
-    if (action == "startup") {
+    if (updates) {
+        const bool trace = action == "capture";
+        require(!trace || (argc == 8 && std::string(argv[5]) == "1"), "capture one update");
+        for (int i = 7; i < argc; ++i)
+            rolling(decoder, argv[i], std::stoi(argv[6]), std::stoi(argv[5]), argv[4], action, i-7);
+    } else if (action == "startup") {
         for (auto key : {"short-0","long-1"}) {
             const auto in = fixture_input(key, mode);
             auto row = run(decoder, in).describe();
@@ -250,10 +381,10 @@ int main(int argc, char** argv) try {
     } else if (action == "audit") {
         require(argc >= 5, "supply prefix cases");
         for (int i = 4; i < argc; ++i) audit(decoder, prefix(argv[i], capacity));
-    } else if (action == "files") {
+    } else if (action == "files" || action == "ordered-files") {
         require(argc >= 5, "supply files");
         AudioProfile markers;
-        const auto midi = Path("build/m8/check.mid");
+        const auto midi = Path(action == "files" ? "build/m8/check.mid" : "build/m82/check.mid");
         for (int i = 4; i < argc; ++i) {
             file(decoder, argv[i], i%2 ? &markers : nullptr, midi);
             file(decoder, argv[i], i%2 ? nullptr : &markers, midi);

@@ -56,11 +56,15 @@ def graph_roles(split_self):
             yield op, "decode." + (role if op in ("blas", "attention") else op)
 
 
-def analyze(path):
+def analyze(path, capture=None):
     key = path.stem.removeprefix("trace-")
     field = "prefix16" if key.startswith("prefix-") else "windows"
-    recorded = [r for r in map(json.loads, (ROOT / (field+".jsonl")).read_text().splitlines())
-                if r.get("case") == key]
+    if capture is None:
+        recorded = [r for r in map(json.loads, (ROOT / (field+".jsonl")).read_text().splitlines())
+                    if r.get("case") == key]
+    else:
+        _, row = map(json.loads, capture.read_text().splitlines())
+        recorded = [dict(row, live=True)]
     first = recorded[0]
     assert all((x["steps"], x["scheduled"], x["polls"]) ==
                (first["steps"], first["scheduled"], first["polls"]) for x in recorded)
@@ -84,6 +88,12 @@ def analyze(path):
 
     def tally(rows, roles):
         for (_, _, name, grid, _, _), (op, role) in zip(rows, roles, strict=True):
+            if capture is not None and role in ("encoder.attention", "prompt.cross_attention"):
+                assert name == "tensor_attention", (name, role)
+                rows_in = 1500 if role == "encoder.attention" else first["prompt_tokens"]
+                assert grid == (rows_in+63)//64
+                yield role
+                continue
             if op == "blas":
                 assert "gemm" in name or name in ("kernel", "Kernel2"), (name, role)
             elif op == "fft":
