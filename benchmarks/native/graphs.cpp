@@ -68,7 +68,7 @@ void verify(const std::shared_ptr<const Model>& model, const std::filesystem::pa
     const std::string mode = precision_name(model->precision());
     Decoders d(model);
     require(d.eager.prepared_graphs() == 0 && d.single.prepared_graphs() == 1 &&
-            d.bucketed.prepared_graphs() == 4, "incorrect automatic graph preparation");
+            d.bucketed.prepared_graphs() == graph_capacities.size(), "default must prepare every graph");
     const Window short_clip(dir, mode, "short-0"), long_clip(dir, mode, "long-1"), silence(dir, mode, "silence-0");
     for (const auto* window : {&short_clip, &long_clip, &silence}) {
         auto request = window->bulk();
@@ -77,7 +77,7 @@ void verify(const std::shared_ptr<const Model>& model, const std::filesystem::pa
             compare(d, request);
         }
     }
-    require(d.bucketed.prepared_graphs() == 4, "unexpected long-context graph");
+    require(d.bucketed.prepared_graphs() == graph_capacities.size(), "default graph set changed");
     const auto first = d.eager.generate(short_clip.bulk()).tokens.at(0);
     // Synthetic held-pedal padding isolates the cache length from musical content.
     // Force the prefill choice only. Three actual replays span n-1, n and n+1.
@@ -86,7 +86,7 @@ void verify(const std::shared_ptr<const Model>& model, const std::filesystem::pa
         prompt.back() = 0;
         compare(d, {short_clip.encoder, prompt, 4, 4}, {&first, 1}, 4);
     }
-    require(d.bucketed.prepared_graphs() == 6, "missing on-demand graph");
+    require(d.bucketed.prepared_graphs() == graph_capacities.size(), "missing long-context graph");
     std::vector<int> tail(sequence_limit - 4, 391);
     tail.back() = 0;
     compare(d, {short_clip.encoder, tail, 8, 8}, {&first, 1}, 4);
@@ -97,14 +97,14 @@ void verify(const std::shared_ptr<const Model>& model, const std::filesystem::pa
     const int stop[] = {first, 1};
     compare(d, {short_clip.encoder, edge, 4, 4}, stop, 2);
     compare(d, short_clip.bulk());
-    for (auto policy : {GraphPreparation::lazy, GraphPreparation::full}) {
+    for (auto policy : {GraphPreparation::lazy, GraphPreparation::automatic}) {
         Decoder other(model, {.preparation = policy});
-        const bool full = policy == GraphPreparation::full;
-        require(other.prepared_graphs() == (full ? 6 : 0), "incorrect initial graph count");
+        const bool hybrid = policy == GraphPreparation::automatic;
+        require(other.prepared_graphs() == (hybrid ? 4 : 0), "incorrect initial graph count");
         const auto request = long_clip.bulk();
         const auto expected = d.eager.generate(request);
         matching(expected, other.generate(request));
-        require(other.prepared_graphs() == (full ? 6 : 2), "unexpected graph creation");
+        require(other.prepared_graphs() == (hybrid ? 4 : 2), "unexpected graph creation");
         other.warmup();
         other.warmup();
         require(other.prepared_graphs() == 6, "warmup incomplete");
@@ -122,8 +122,8 @@ double elapsed(Clock::time_point start) {
 void preparation(const std::shared_ptr<const Model>& model) {
     constexpr DecoderOptions policies[] = {
         {.preparation = GraphPreparation::disabled},
-        {.layout = GraphLayout::single},
-        {},
+        {.layout = GraphLayout::single, .preparation = GraphPreparation::automatic},
+        {.preparation = GraphPreparation::automatic},
         {.preparation = GraphPreparation::full},
         {.preparation = GraphPreparation::lazy}
     };

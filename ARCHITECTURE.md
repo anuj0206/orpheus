@@ -101,8 +101,8 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 | Preparation policy | At decoder construction | During generation |
 | --- | --- | --- |
-| Automatic (initial default) | Prepare the common graphs. With C1 this prepares the only graph. | Prepare any missing graph on first use and retain it. |
-| Full | Prepare every graph in the selected execution plan, including first replay and synchronization. Reset decoder state before returning. | No graph preparation during transcription. |
+| Full (default) | Prepare every graph in the selected execution plan, including first replay and synchronization. Reset decoder state before returning. | No graph preparation during transcription. |
+| Automatic | Prepare the common graphs. With C1 this prepares the only graph. | Prepare any missing graph on first use and retain it. |
 | Lazy | Defer all graphs. | Prepare each graph once as needed. |
 | Disabled | Skip graph preparation. | Use the eager decoder. |
 
@@ -112,7 +112,7 @@ An optional warmup call can finish preparing the remaining graphs before recordi
 
 1. Measure wall time from process start to ready and separately from decoder construction to ready with the model already loaded. Record the total time for the entire graph set, including library warmup, capture, instantiation, upload, first replay, synchronization and state reset. Report per-graph costs, peak and retained device memory, and the incremental cost over Disabled. Repeat in fresh processes and with a resident model.
 2. Measure the first request and first visit to each capacity against the same requests on a warmed decoder. Exercise every boundary, including 2,048 and 4,096 capacity, since the [M5.1 windows](benchmarks/native/m5.md) only reach the 1,024 bucket. Report median, p95 and worst observed update delay, along with graph creation counts during generation. Verify zero new graphs under Full and exact eager output after warmup.
-3. Prefer Full for live use if the added startup time and memory are acceptable. Consider making it the general default if Automatic saves little. Check paced replay for missed update deadlines before making claims about streaming consistency.
+3. **Track cumulative time saved versus eager.** In fresh processes, measure time from startup through the first completed result and through the same sequence of N windows, for eager and Full. Report cumulative eager wall time minus cumulative Full wall time, including preparation exactly once per decoder, and the first sustained break-even point. Separate cold CUDA startup, model loading, decoder preparation and steady-state work. Repeat with the full audio pipeline when available. Check paced replay for missed update deadlines before making claims about streaming consistency.
 
 **Make stopping testable.** First implement one eager decode step and a CPU policy oracle. Match upstream pedal bias, ID adjustment, EOS and removal of a boundary timestamp plus its event opener. Protect prompt tokens. Then move policy and counters on device. Compare polling every 1, 4 and 8 steps. A stop flag must prevent further writes, including KV writes beyond capacity. Check full sequences before graph capture. Experiment 4's deferred fixed span cannot substitute for a stopping implementation.
 
@@ -184,6 +184,6 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
 - Which replay loop to use by default and which C2 bucket sizes to retain after attention specialization.
-- Whether to prepare all graphs at decoder construction by default after comparing total startup cost, memory use and first-use delays.
+- How many windows it takes to recover the extra startup time of Full versus eager in complete file and live sessions.
 - Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
 - Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.

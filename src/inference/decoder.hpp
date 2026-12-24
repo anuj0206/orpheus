@@ -12,7 +12,7 @@ enum class GraphLayout { bucketed, single };
 enum class GraphPreparation { automatic, full, lazy, disabled };
 struct DecoderOptions {
     GraphLayout layout = GraphLayout::bucketed;
-    GraphPreparation preparation = GraphPreparation::automatic;
+    GraphPreparation preparation = GraphPreparation::full;
 };
 
 // One synchronous window. Spans refer to host memory.

@@ -46,7 +46,7 @@ Median milliseconds over ten constructions per configuration with a **resident m
 | C2 full | 6 | 12.71 | 13.87 | — |
 | C2 lazy | 0 | 0.63 | 0.91 | 11.76 / 13.24 |
 
-Preparing all six graphs added about 2 ms to the median INT8 constructor time over the initial four. Full is worth considering for live sessions. Automatic remains the initial policy. Deferred work measured by explicit warmup includes a separate priming pass. This does not measure a first-use stall during playback. Cold process startup, graph-specific memory costs, first-use delays during paced replay and cancellation latency remain open.
+Preparing all six graphs added about 2 ms to the median INT8 constructor time over the initial four. After these measurements Full became the default to avoid first-use graph creation during streaming. The startup benchmark retains explicit policies for historical comparison. Deferred work measured by explicit warmup includes a separate priming pass. This does not measure a first-use stall during playback. Cold process startup, cumulative savings over eager, graph-specific memory costs, first-use delays during paced replay and cancellation latency remain open.
 
 ## Correctness
 

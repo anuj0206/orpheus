@@ -17,13 +17,13 @@ Each JSON line contains the input stem, precision, number of choices, stopping r
 
 ## CUDA Graph replay
 
-The default decoder uses C2 and prepares the 128, 256, 512 and 1,024 position graphs during construction. The 2,048 and 4,096 graphs are captured on demand and kept for subsequent windows. Call `warmup()` before a latency-sensitive session to finish the remaining graphs, or choose Full at construction. This covers the selected decoder's single-token graphs only. Repeated warmup calls are safe between requests.
+The default decoder uses C2 with Full preparation. It prepares all six capacities (128 through 4,096 positions) during construction. No explicit warmup is needed. The optional Automatic policy prepares through 1,024 and builds larger graphs on demand. Repeated warmup calls between requests prepare only missing graphs.
 
 ~~~cpp
 using namespace orpheus::inference;
-Decoder automatic(model);  // C2
+Decoder full(model);       // C2, all six prepared at construction
+Decoder automatic(model, {.preparation = GraphPreparation::automatic});
 automatic.warmup();        // optional
-Decoder full(model, {.preparation = GraphPreparation::full});
 Decoder single(model, {.layout = GraphLayout::single}); // C1
 Decoder lazy(model, {.preparation = GraphPreparation::lazy});
 Decoder eager(model, {.preparation = GraphPreparation::disabled});
