@@ -54,9 +54,12 @@ __device__ float reduce(float val, float* scratch) {
 
 // One block per (query, head). Only one score row lives in shared memory.
 // The causal query rows are the suffix of the valid prefix, including self.
+template<Rounding mode>
 __global__ void attention_kernel(const BF* q, int qr, const BF* keys, int kh,
                                  const BF* values, int vh, BF* out, int valid, bool causal,
                                  const int* position) {
+    constexpr bool scaled = mode == Rounding::scaled || mode == Rounding::scaled_normalized;
+    constexpr bool tiled = mode == Rounding::tiled_prefill;
     extern __shared__ float scores[];
     __shared__ float partial[threads];
     const int row = blockIdx.x, head = blockIdx.y, t = threadIdx.x;
@@ -76,23 +79,47 @@ __global__ void attention_kernel(const BF* q, int qr, const BF* keys, int kh,
     const float q0 = float(q[lane]), q1 = float(q[lane + 32]);
     for (int pos = t / 32; pos < length; pos += threads / 32) {
         const BF* key = keys + pos * width;
-        float dot = q0 * float(key[lane]) + q1 * float(key[lane + 32]);
+        constexpr float factor = scaled ? 0.3535533905932738f : 1.f;
+        float dot = (factor * q0) * (factor * float(key[lane])) + (factor * q1) * (factor * float(key[lane + 32]));
         for (int step = 16; step; step /= 2)
             dot += __shfl_down_sync(0xffffffff, dot, step);
-        if (lane == 0) scores[pos] = dot * 0.125f; // 1 / sqrt(64)
+        if (lane == 0) scores[pos] = dot * (scaled ? 1.f : 0.125f);
     }
     __syncthreads();
 
     float peak = -CUDART_INF_F;
     for (int pos = t; pos < length; pos += threads) peak = fmaxf(peak, scores[pos]);
     peak = reduce<true>(peak, partial);
+    // Single-query prefill on the reference GPU groups two 256-key
+    // tiles per split, visiting the right tile first. Round only the
+    // numerator at the running maximum, then restore the global scale.
+    __shared__ float maxima[6];
+    if constexpr (tiled) {
+        for (int begin = 0; begin < length; begin += threads) {
+            const float x = begin + t < length ? scores[begin + t] : -CUDART_INF_F;
+            const float m = reduce<true>(x, partial);
+            if (t == 0) maxima[begin / threads] = m;
+        }
+        __syncthreads();
+    }
     float total = 0;
     for (int pos = t; pos < length; pos += threads) {
         const float value = expf(scores[pos] - peak);
-        scores[pos] = value;
+        if constexpr (tiled) {
+            const int tile = pos / threads;
+            const float local = fmaxf(maxima[tile], maxima[tile | 1]);
+            scores[pos] = float(__float2bfloat16_rn(expf(scores[pos] - local))) * expf(local - peak);
+        } else {
+            scores[pos] = value;
+        }
         total += value;
     }
     total = reduce<false>(total, partial);
+    if constexpr (mode == Rounding::normalized || mode == Rounding::scaled_normalized) {
+        for (int pos = t; pos < length; pos += threads) scores[pos] /= total;
+        __syncthreads();
+        total = 1.f;
+    }
 
     const int dim = t % width;
     float sum = 0;
@@ -351,7 +378,7 @@ void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> 
 
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
                Matrix<BF> out, const Stream& stream, const int* position,
-               AttentionConfig config, std::span<float> scratch) {
+               AttentionConfig config, std::span<float> scratch, Rounding rounding) {
     validate_rows(q);
     validate_cache(keys);
     validate_cache(values);
@@ -364,6 +391,20 @@ void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<c
                     "invalid attention lengths or output shape");
     detail::require(config.valid() && scratch.size() >= config.scratch_floats(count),
                     "invalid attention launch or insufficient split storage");
+    if (rounding != Rounding::standard) {
+        detail::require(q.extent(0) == 1 && !config.threads &&
+                        (rounding != Rounding::tiled_prefill || (!causal && count == 1500)),
+                        "invalid attention rounding probe");
+        auto fn = rounding == Rounding::tiled_prefill ? attention_kernel<Rounding::tiled_prefill> :
+                  rounding == Rounding::scaled ? attention_kernel<Rounding::scaled> :
+                  rounding == Rounding::normalized ? attention_kernel<Rounding::normalized> :
+                  attention_kernel<Rounding::scaled_normalized>;
+        fn<<<dim3(1, heads), threads, count * sizeof(float), stream.get()>>>(
+            q.data(), int(q.stride(0)), keys.data(), int(keys.stride(0)),
+            values.data(), int(values.stride(0)), out.data(), int(count), causal, position);
+        check(cudaGetLastError());
+        return;
+    }
     if (config.math != AttentionMath::regular && q.extent(0) == 1) {
         using M = AttentionMath;
         auto launch = config.math == M::paired_dot ? ordered_attention<M::paired_dot> :
@@ -381,7 +422,7 @@ void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<c
             : (split ? launch_decode<256, true> : launch_decode<256, false>);
         return launch(q, keys, values, out, stream, position, config.splits, scratch.data());
     }
-    attention_kernel<<<dim3(unsigned(q.extent(0)), heads), threads, count * sizeof(float), stream.get()>>>(
+    attention_kernel<Rounding::standard><<<dim3(unsigned(q.extent(0)), heads), threads, count * sizeof(float), stream.get()>>>(
         q.data(), int(q.stride(0)), keys.data(), int(keys.stride(0)),
         values.data(), int(values.stride(0)), out.data(), int(count), causal, position);
     check(cudaGetLastError());

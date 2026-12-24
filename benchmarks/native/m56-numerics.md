@@ -1,0 +1,91 @@
+# M5.6 · Numerical review
+
+**Keep the shipped defaults for now.** The optional selector matched every checked Aria decision on identical inputs. It changes one native velocity and the order of three later note endings. The experimental changes to the model math recover the original note and pedal cases, but trade away other sustained-ending matches. The [performance numbers](m56.md) describe the unchanged default.
+
+[Selection checks](m56-selection.jsonl) · [Five-probe experiments](m56-ablations.jsonl) · [All paired scores](m56-parity.jsonl) · [Original failure analysis](m5-parity.md)
+
+## Selection on identical scores
+
+The initial rerun reproduced the five historical comparisons byte for byte. Changing only the weighted products from fused to separately rounded FP32 fixed INT8 recording 87, but failed two other checks on the expanded set of upstream scores and 1,832 of 4,096 synthetic ties. Those failures motivated the full experiment.
+
+On BF16 793 the two timestamps at steps 624 and 924 fell on opposite sides of the desired rounding decision. For step 624 the warmed TorchScript function returned 1573 on a weighted mean of exactly 1572.5. Its first invocation on that row returned 1572. The target here is the **warmed** function in the pinned environment. Its behavior on exact halves is observable and may change with a different runtime.
+
+Three changes reproduce it on the recorded inputs. Sum exponentials in 1,024 logical lanes and reduce within 32-lane groups before combining those groups. Round each FP32 weighted product before adding. Reduce the retained probabilities and products in aligned groups of four, then round the resulting nonnegative mean halfway up. CUDA uses four passes of 256 physical threads. CPU mirrors the same operations. The pedal bias, argmax order, allowed neighbors and termination rules are unchanged.
+
+| Identical input rows | Count | Default differences from Aria | Optional selector differences |
+| --- | ---: | ---: | ---: |
+| Saved native logits | 19,603 | 1 | 0 |
+| Eager Aria validation logits | 18,364 | 2 | 0 |
+| Synthetic ties | 4,096 | 1,916 | 0 |
+
+All 42,063 CPU and GPU decisions also agreed with each other under the new policy. The rows include related inputs and synthetic stress cases. Use a separate validation set to estimate the error rate. The decoder applies the same rules across recordings.
+
+With `--aria-selection` alone, 23 of 24 validation outputs were unchanged. On INT8 87, ID 403 became 404 at step 518, moving velocity from 55 to 60. Three same-time endings changed order at 773, 775 and 777. The recording's velocity mean absolute error fell from 2.686 to 2.674. Attack, sustained-ending and pedal match counts were identical on every recording. This is a candidate for review under [Q7](../../docs/single-token-attention.md). The native default remains fused.
+
+## Differences in the model scores
+
+Run the decoder twice per comparison. First supply the upstream history and compare all 3,419 logits and the resulting choice at each step. Then let the decoder pick its own tokens and compare the music. The selector check on the saved reference logits must pass before either comparison starts. Across all 12 recordings in both precisions the expanded reference contains 18,364 choices. The first five fixtures regenerated identically. All labels use the M4 hashed sources, matching interval and independent assignment check.
+
+The five original probes were used to explore the math of single-query attention and LayerNorm. The [ablation file](m56-ablations.jsonl) holds the original selector fixed and lists the flags for each run. The initial change to prefill alone reduced the 26 forced disagreements to 22 but increased the number of extra events from two to three. Changing the reduction in LayerNorm alone also yielded 22 and introduced missing events. Lower error in an isolated operation did not guarantee better music.
+
+- `--welford` computes FP32 LayerNorm statistics from groups of four adjacent values with a parallel Welford reduction.
+- `--tile-prefill` tests an approximation to the observed prefill rounding on a one-token prompt. Process the 1,500 cross-attention positions in three pairs of 256-key tiles, right tile first. Round exponential weights at each running maximum to BF16 for the numerator. Keep the denominator in FP32.
+- `--scaled` applies the square root of the attention scale to Q and K separately. `--normalized` divides probabilities by their total before the value product. `--scaled-normalized` combines them. These single-query probes use the reference launch layout and exclude explicit attention-plan overrides. They affect self-attention steps and single-query cross-attention unless the tiled prefill takes precedence.
+
+The candidate uses the new selector and Welford in both modes. INT8 adds tiled prefill and scaled, normalized attention. BF16 adds scaled attention. These were chosen on the five problem probes and tested across all 24 cases. There is no automatic dispatch to these paths. The validation set is small and includes the cases used to choose the flags.
+
+| Matched history | Different choices | Largest absolute logit error | Exact windows | Extra / missing events in free generation |
+| --- | ---: | ---: | ---: | ---: |
+| INT8 selector only | 55 / 9,182 | 1.133 | 0 / 12 | 2 / 0 |
+| INT8 candidate | 54 / 9,182 | 0.453 | 1 / 12 | 0 / 0 |
+| BF16 selector only | 75 / 9,182 | 0.799 | 0 / 12 | 1 / 0 |
+| BF16 candidate | 58 / 9,182 | 0.656 | 2 / 12 | 0 / 0 |
+
+Exact requires matching forced decisions and free tokens through the stop. Extra and missing events compare counts by pitch and event kind, so they can hide timing and velocity differences. The 0.75 maximum from the fixed regression cases was exceeded on INT8 1159 and BF16 1161 with the selector alone. Both candidate maxima fell below it. Fixed short, long and silence checks passed their existing regression bounds for both variants in both precisions. Exact parity still fails on some fixed traces.
+
+## Musical impact
+
+| Model and path | Matched attacks | False attacks | Matched sustained endings | Matched pedal events |
+| --- | ---: | ---: | ---: | ---: |
+| INT8 native or selector only | 1,023 | 3 | 971 | 171 |
+| INT8 candidate | 1,023 | 2 | 970 | 171 |
+| INT8 eager Aria | 1,023 | 2 | 968 | 171 |
+| BF16 native or selector only | 1,023 | 2 | 972 | 171 |
+| BF16 candidate | 1,023 | 2 | 965 | 171 |
+| BF16 eager Aria | 1,023 | 2 | 970 | 171 |
+
+- **INT8 1274** lost the extra pitch-64 attack at 18.31 s and its ending. Sustained-ending matches went from 77 to 76. Eager Aria matched 74.
+- **INT8 1159** recovered the sustained ending and reduced the maximum logit error from 1.133 to 0.219. INT8 827 lost one ending, reaching Aria's 44.
+- **BF16 534** reproduced the entire eager sequence and moved pedal down from 15.89 to 15.95 s, within 25 ms of the label. Like eager, it matched one fewer ending than native. BF16 827 lost one pedal match, also matching eager's count. The total of 171 hides this swap.
+- **Other BF16 losses** include three endings on 1274, two on 1159 and one on 827. Across those three cases the candidate matched five fewer endings than eager. These losses rule out promotion.
+
+The candidate changed native tokens on 23 windows. Investigate the remaining matched-history differences and test on additional recordings before revisiting dispatch. No fixed thresholds were relaxed. Each event triple in the JSON is ordered as true positives, false positives and false negatives. The reference is eager Aria in the pinned setup. The compiled Experiment 6 comparison remains separate.
+
+## Reproduce
+
+Use the [M4 setup](../../docs/decoder.md) including saved validation inputs and native outputs. Generate the [M5.4 selection traces](m54-numerics.md#reproduce-selector-isolation) with the default policy, including the synthetic ties. Keep raw scores and generated tokens under the ignored build directory.
+
+In the pinned WSL environment run
+
+```sh
+python tests/reference/decoder.py --all-validation --out build/m56/all
+```
+
+In a Windows CUDA developer shell run
+
+```powershell
+$decoder = "build/native/release/orpheus-decoder.exe"
+build/native/release/orpheus-selection.exe --replay-aria build/m54/after build/m56/aria
+python benchmarks/native/run_numerics.py $decoder build/m56
+python benchmarks/native/run_numerics.py $decoder build/m56 --fixed
+```
+
+The runner checks graph output against eager generation for each variant. It accepts the documented comparison exit code 2 for unresolved differences. To repeat an ablation, place its flags before `--compare` on the five M5.0 fixtures with the corresponding model. Omit `--aria-selection` for these original five-probe controls.
+
+Back in WSL run
+
+```sh
+python tests/reference/selection.py build/m54/after
+python tests/reference/selection.py build/m56/aria
+python tests/reference/decoder_parity.py build/m56
+```

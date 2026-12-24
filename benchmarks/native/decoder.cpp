@@ -71,7 +71,7 @@ json ranks(std::span<const BF> values, int ref, int native) {
 // Replay reference logits directly on both policy implementations. Check
 // each raw decision, including the choice that is trimmed at a window edge.
 std::vector<int> verify_policy(std::span<const BF> scores, const std::vector<int>& choices,
-                               const std::vector<int>& prompt, Stop stop) {
+                               const std::vector<int>& prompt, Stop stop, SelectionMath math) {
     Stream stream;
     DeviceBuffer<BF> logits(scores.size());
     DeviceBuffer<State> state(1);
@@ -85,11 +85,11 @@ std::vector<int> verify_policy(std::span<const BF> scores, const std::vector<int
     stream.synchronize();
     std::vector<State> states(choices.size());
     for (int i = 0; i < int(choices.size()); ++i) {
-        const int token = choose_cpu(row(scores, i));
+        const int token = choose_cpu(row(scores, i), math);
         require(token == choices[i], "CPU selection differs from reference");
         advance_cpu(cpu, expected, token);
         select(ops::Matrix<const BF>(logits.span().subspan(i * vocabulary), {1, vocabulary}),
-               state.data(), seq.data(), stream);
+               state.data(), seq.data(), stream, nullptr, math);
         state.download({&states[i], 1}, stream);
     }
     seq.download(host, stream);
@@ -166,12 +166,12 @@ void check_errors(const json& error, double max_abs, double rmse) {
 // disagreements, greedy native decoding already follows the reference.
 json interventions(Decoder& decoder, const Request& request, std::span<const int> choices,
                    std::span<const BF> scores, const Trace& trace, const Result& free,
-                   const Result& forced) {
+                   const Result& forced, SelectionMath math) {
     json runs = json::array();
     Result previous = free;
     for (int i = 0; i < int(choices.size()); ++i) {
         const auto actual = row(trace.logits, i), ref = row(scores, i);
-        const int token = choose_cpu(actual);
+        const int token = choose_cpu(actual, math);
         require(token >= 0, "nonfinite replay");
         if (token == choices[i]) continue;
         const auto prefix = choices.first(i + 1);
@@ -192,7 +192,8 @@ json interventions(Decoder& decoder, const Request& request, std::span<const int
     return runs;
 }
 
-bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json report, bool probe = false,
+bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json report, SelectionMath math,
+            bool probe = false,
             bool diagnose = false) {
     auto encoder = read<float>(file, "encoder", {1500, 768});
     const auto prompt = ids(file, "prompt"), choices = ids(file, "ids");
@@ -201,7 +202,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
     const bool silence = key == "silence-0";
     const Stop stop = probe ? (choices.back() == 1 ? Stop::eos : Stop::window)
                             : silence ? Stop::budget : key == "short-0" ? Stop::eos : Stop::window;
-    const auto expected = verify_policy(scores, choices, prompt, stop);
+    const auto expected = verify_policy(scores, choices, prompt, stop, math);
 
     Request r{encoder, prompt, int(choices.size())};
     Trace trace;
@@ -217,7 +218,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
     int mismatches = 0;
     for (int i = 0; i < int(choices.size()); ++i) {
         const auto ref = row(scores, i), actual = row(trace.logits, i);
-        const int token = choose_cpu(actual);
+        const int token = choose_cpu(actual, math);
         if (token == choices[i]) continue;
         if (!mismatches++) {
             report["first_difference"] = {{"step", i}, {"reference", choices[i]}, {"native", token},
@@ -233,7 +234,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
         // Retain the leading scores for the reverse (native-history) control.
         for (int i = 0; i < free.steps; ++i) {
             const auto values = row(native.logits, i);
-            const int token = choose_cpu(values);
+            const int token = choose_cpu(values, math);
             require(token >= 0 && (i >= int(free.tokens.size()) || token == free.tokens[i]),
                     "free trace disagrees with selection");
             const auto top = ranks(values, token, token);
@@ -269,7 +270,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
             }
         }
     }
-    if (diagnose) report["branches"] = interventions(decoder, r, choices, scores, trace, free, forced);
+    if (diagnose) report["branches"] = interventions(decoder, r, choices, scores, trace, free, forced, math);
     report["prompt"] = prompt.size();
     report["reference_steps"] = choices.size();
     report["steps"] = free.steps;
@@ -331,7 +332,7 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
         Trace resumed;
         const auto fork = decoder.generate({encoder, prompt, 2, 4}, &resumed, {&override_id, 1});
         require(fork.steps == 2 && fork.tokens.size() == 2 && fork.tokens[0] == override_id &&
-                fork.tokens[1] == choose_cpu(row(resumed.logits, 1)), "failed to resume greedy decoding");
+                fork.tokens[1] == choose_cpu(row(resumed.logits, 1), math), "failed to resume greedy decoding");
         for (auto invalid : {std::vector<int>{-1}, {vocabulary}, {193, 428, 405}}) {
             bool rejected = false;
             try { decoder.generate({encoder, prompt, 2}, nullptr, invalid); }
@@ -453,6 +454,18 @@ void measure(Decoder& decoder, SafeFile& file, const std::string& key, const jso
 
 int main(int argc, char** argv) try {
     DecoderOptions options;
+    while (argc > 1) {
+        const std::string_view flag(argv[1]);
+        if (flag == "--aria-selection") options.selection = SelectionMath::aria;
+        else if (flag == "--tile-prefill") options.tile_prefill = true;
+        else if (flag == "--welford") options.welford = true;
+        else if (flag == "--scaled") options.step_rounding = ops::Rounding::scaled;
+        else if (flag == "--normalized") options.step_rounding = ops::Rounding::normalized;
+        else if (flag == "--scaled-normalized") options.step_rounding = ops::Rounding::scaled_normalized;
+        else break;
+        --argc;
+        ++argv;
+    }
     if (argc >= 3 && std::string_view(argv[1]) == "--attention") {
         options.attention = fixture::parse_plan(argv[2]);
         argc -= 2;
@@ -476,7 +489,8 @@ int main(int argc, char** argv) try {
     }
 #endif
     if (!(windows && argc >= 4) && !(suite && argc == 4))
-        throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench|--bench-bulk MODEL FIXTURE_DIR"
+        throw std::invalid_argument("usage: orpheus-decoder [--aria-selection] [--welford] [--tile-prefill]"
+                                    " [--scaled|--normalized|--scaled-normalized] --verify|--strict|--bench|--bench-bulk MODEL FIXTURE_DIR"
                                     " or --generate MODEL [--poll POLL] WINDOW [WINDOW ...]"
                                     " or --compare|--diagnose MODEL WINDOW [WINDOW ...]");
     int first_window = 3;
@@ -498,7 +512,7 @@ int main(int argc, char** argv) try {
             const auto key = std::filesystem::path(argv[i]).stem().string();
             SafeFile file(argv[i]);
             if (action == "--compare" || diagnose) {
-                if (!verify(decoder, file, key, {{"case", key}, {"precision", mode}}, true, diagnose))
+                if (!verify(decoder, file, key, {{"case", key}, {"precision", mode}}, options.selection, true, diagnose))
                     exact = false;
                 continue;
             }
@@ -528,7 +542,7 @@ int main(int argc, char** argv) try {
                   {"driver_api", driver}, {"runtime", runtime}, {"model_bytes", model->payload().size()},
                   {"workspace_bytes", decoder.workspace_bytes()}};
         if (bench) measure(decoder, file, key, base, action == "--bench-bulk");
-        else if (!verify(decoder, file, key, base)) exact = false;
+        else if (!verify(decoder, file, key, base, options.selection)) exact = false;
     }
     if (!exact) {
         std::cerr << mode << " has reference differences. Review event deltas before release.\n";

@@ -61,7 +61,12 @@ if __name__ == "__main__":
     parser.add_argument("--math-prefill", action="store_true")
     parser.add_argument("--validation", action="store_true",
                         help="trace validation clips with matched-count regressions versus Experiment 6")
+    parser.add_argument("--all-validation", action="store_true",
+                        help="trace all labeled clips in both precisions for a paired comparison")
     args = parser.parse_args()
+    if args.all_validation:
+        from fetch3 import IDS
+        args.validation = True
     args.out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(42)
     torch.backends.cuda.enable_cudnn_sdp(False)
@@ -70,7 +75,7 @@ if __name__ == "__main__":
         cases = [("short-0", 256), ("long-1", 1024), ("silence-0", 64)]
         if args.validation:
             selected = [1274, 534, 1159] if mode == "int8" else [534, 939]
-            cases = [(str(i), 4096) for i in selected]
+            cases = [(str(i), 4096) for i in (IDS if args.all_validation else selected)]
         for name, limit in cases:
             trace = capture(runner, name, limit, args.math_prefill, args.validation)
             print(mode, name, len(trace["prompt"]), len(trace["ids"]),

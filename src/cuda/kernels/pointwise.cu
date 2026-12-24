@@ -54,6 +54,50 @@ __device__ float sum_block(float x, float* partial) {
     return total;
 }
 
+// Experimental FP32 LayerNorm. Reduce four adjacent values per thread,
+// then combine moments across threads within a warp and across warps.
+struct Moments {
+    float mean, m2, count;
+    __device__ void add(float x) {
+        const float d = x - mean;
+        count += 1;
+        mean += d * (1.f / count);
+        m2 += d * (x - mean);
+    }
+    __device__ void merge(Moments b) {
+        const float n = count + b.count;
+        if (b.count == 0.f) return;
+        const float d = b.mean - mean;
+        const float p = b.count / n;
+        m2 += b.m2 + d * d * count * p;
+        mean += d * p;
+        count = n;
+    }
+};
+__global__ void welford_kernel(const float* x, const float* weight, const float* bias, float* out) {
+    __shared__ Moments groups[8];
+    const int t = threadIdx.x, start = blockIdx.x * 768;
+    Moments m{};
+    if (t < 192) {
+        for (int j = 0; j < 4; ++j) m.add(x[start + t * 4 + j]);
+    }
+    for (int d = 16; d; d /= 2) {
+        const Moments b{__shfl_down_sync(0xffffffff, m.mean, d),
+                        __shfl_down_sync(0xffffffff, m.m2, d),
+                        __shfl_down_sync(0xffffffff, m.count, d)};
+        m.merge(b);
+    }
+    if (t % 32 == 0) groups[t / 32] = m;
+    __syncthreads();
+    for (int d = 4; d; d /= 2) {
+        if (t < d) groups[t].merge(groups[t + d]);
+        __syncthreads();
+    }
+    const float inv = rsqrtf(groups[0].m2 / 768.f + 1e-5f);
+    for (int i = t; i < 768; i += threads)
+        out[start + i] = (x[start + i] - groups[0].mean) * inv * weight[i] + bias[i];
+}
+
 __global__ void norm_kernel(const float* x, const float* weight, const float* bias, float* out) {
     __shared__ float partial[threads / 32];
     const int start = blockIdx.x * 768 + threadIdx.x;
@@ -103,11 +147,12 @@ void residual(Matrix<const float> x, Matrix<const BF> update, Matrix<float> out,
 }
 
 void layer_norm(Matrix<const float> x, Vector weight, Vector bias, Matrix<float> out,
-                const Stream& stream) {
+                const Stream& stream, bool welford) {
     detail::matching(x, out);
     detail::require(x.extent(1) == 768 && weight.contiguous() && bias.contiguous(),
                     "LayerNorm requires width 768 and contiguous affine parameters");
-    norm_kernel<<<int(x.extent(0)), threads, 0, stream.get()>>>(
+    auto launch = welford ? welford_kernel : norm_kernel;
+    launch<<<int(x.extent(0)), threads, 0, stream.get()>>>(
         x.data(), weight.data(), bias.data(), out.data());
     check(cudaGetLastError());
 }

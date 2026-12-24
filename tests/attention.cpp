@@ -255,6 +255,15 @@ int main(int argc, char** argv) try {
     attention(Attention::cross, query, cross_k, cross_v, dest, stream);
     read(1);
     REQUIRE(std::memcmp(result.data(), ordered, channels * sizeof(BF)) == 0);
+    for (auto mode : {Rounding::scaled, Rounding::normalized, Rounding::scaled_normalized}) {
+        attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, {}, {}, mode);
+        read(1);
+        ref.verify(0, 1500, result.data());
+    }
+    expect_error<std::invalid_argument>([&] {
+        attention(Attention::cross, query, cross_k.slice<1>(0, 1499), cross_v.slice<1>(0, 1499),
+                  dest, stream, nullptr, {}, {}, Rounding::tiled_prefill);
+    });
     // A misaligned query must fall back without violating the paired-load contract.
     DeviceBuffer<BF> shifted(channels + 1);
     shifted.upload(std::span(input).first(channels), stream, 1);
@@ -291,6 +300,25 @@ int main(int argc, char** argv) try {
     expect_error<std::invalid_argument>([&] {
         attention(Attention::causal, q.slice<0>(0, prompt), keys, values, out, stream, index.data());
     });
+    // Alternating score tiles with unequal local peaks. Only the lower-score
+    // tiles contribute to the numerator. The last tile has just 220 keys.
+    std::fill(input.begin(), input.end(), BF(0.f));
+    for (int head = 0; head < channels; head += width) input[head] = BF(8.f);
+    for (int i = 0; i < 1500; ++i) {
+        const bool high = (i / 256) % 2 != 0;
+        for (int head = 0; head < channels; head += width)
+            input[i * packed + channels + head] = BF(high ? 1.f : 0.f);
+        for (int c = 0; c < channels; ++c)
+            input[i * packed + 2 * channels + c] = BF(high ? 0.f : 1.f);
+    }
+    data.upload(input, stream);
+    write_kv(k.slice<0>(0, 1500), v.slice<0>(0, 1500), cross_k, cross_v, stream);
+    attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, {}, {}, Rounding::tiled_prefill);
+    read(1);
+    const float numerator = 768 * float(BF(std::exp(-1.f)));
+    const float expected = float(BF(numerator / (732 + 768 * std::exp(-1.f))));
+    for (int c = 0; c < channels; ++c) REQUIRE(float(result[c]) == expected);
+
     std::cout << ref.checked << " outputs checked against FP64, max abs error " << ref.worst
               << ", " << prefill.size() << " prefill/decode outputs identical\n";
 } catch (const std::exception& e) {

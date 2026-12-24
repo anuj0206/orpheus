@@ -17,6 +17,12 @@ __global__ void condition_kernel(cudaGraphConditionalHandle handle, bool initial
     cudaGraphSetConditional(handle, more ? 1u : 0u);
 }
 
+__device__ float warp_sum(float x) {
+    for (int d = 16; d; d /= 2) x += __shfl_down_sync(0xffffffff, x, d);
+    return x;
+}
+
+template<bool aria>
 __global__ void select_kernel(const ops::BF* scores, State* state, int* ids, const int* forced) {
     if (state->stop != Stop::running) return;
     __shared__ float values[vocabulary];
@@ -54,26 +60,56 @@ __global__ void select_kernel(const ops::BF* scores, State* state, int* ids, con
     best = top[0];
     const float peak = values[best];
     __syncthreads();
-    float total = 0;
-    for (int i = t; i < vocabulary; i += threads) {
-        values[i] = expf(values[i] - peak);
-        total += values[i];
-    }
-    sums[t] = total;
-    __syncthreads();
-    for (int delta = threads / 2; delta; delta /= 2) {
-        if (t < delta) sums[t] += sums[t + delta];
+    int choice;
+    if constexpr (aria) {
+        // Reproduce the batch-one FP32 softmax tree with 256 physical threads.
+        // Each warp produces one partial per 256-lane pass.
+        static_assert(aria_lanes == 32 * 32 && aria_lanes % threads == 0);
+        for (int lane = t; lane < aria_lanes; lane += threads) {
+            float subtotal = 0.f;
+            for (int i = lane; i < vocabulary; i += aria_lanes) {
+                values[i] = expf(values[i] - peak);
+                subtotal += values[i];
+            }
+            subtotal = warp_sum(subtotal);
+            if (lane % 32 == 0) sums[lane / 32] = subtotal;
+        }
         __syncthreads();
+        if (t >= 32) return;
+        const float total = warp_sum(sums[t]);
+        if (t) return;
+        float mass[2]{}, weighted[2]{};
+        const int first = max(0, best - 2);
+        for (int i = first; i <= min(vocabulary - 1, best + 2); ++i) {
+            if (i != best && i < 392) continue;
+            const int group = i / 4 - first / 4;
+            const float p = values[i] / total;
+            mass[group] += p;
+            weighted[group] = __fadd_rn(weighted[group], __fmul_rn(p, float(i)));
+        }
+        choice = int(roundf((weighted[0] + weighted[1]) / (mass[0] + mass[1] + 1e-9f)));
+    } else {
+        float total = 0;
+        for (int i = t; i < vocabulary; i += threads) {
+            values[i] = expf(values[i] - peak);
+            total += values[i];
+        }
+        sums[t] = total;
+        __syncthreads();
+        for (int delta = threads / 2; delta; delta /= 2) {
+            if (t < delta) sums[t] += sums[t + delta];
+            __syncthreads();
+        }
+        if (t) return;
+        float sum = 0, weighted = 0;
+        for (int i = max(0, best - 2); i <= min(vocabulary - 1, best + 2); ++i) {
+            if (i != best && i < 392) continue;
+            const float p = values[i] / sums[0];
+            sum += p;
+            weighted = __fmaf_rn(p, float(i), weighted);
+        }
+        choice = __float2int_rn(weighted / (sum + 1e-9f));
     }
-    if (t) return;
-    float sum = 0, weighted = 0;
-    for (int i = max(0, best - 2); i <= min(vocabulary - 1, best + 2); ++i) {
-        if (i != best && i < 392) continue;
-        const float p = values[i] / sums[0];
-        sum += p;
-        weighted = __fmaf_rn(p, float(i), weighted);
-    }
-    const int choice = __float2int_rn(weighted / (sum + 1e-9f));
     const int token = forced ? forced[state->steps] : choice;
     state->last = token;
     ++state->steps;
@@ -100,11 +136,14 @@ void loop_condition(cudaGraphConditionalHandle handle, bool initialize, int* ite
 }
 
 void select(ops::Matrix<const ops::BF> scores, State* state, int* sequence,
-            const Stream& stream, const int* forced) {
+            const Stream& stream, const int* forced, SelectionMath math) {
     ops::detail::dense(scores);
     ops::detail::require(scores.size() == vocabulary && scores.extent(0) == 1 &&
                          state && sequence, "invalid selection input");
-    select_kernel<<<1, threads, 0, stream.get()>>>(scores.data(), state, sequence, forced);
+    if (math == SelectionMath::aria)
+        select_kernel<true><<<1, threads, 0, stream.get()>>>(scores.data(), state, sequence, forced);
+    else
+        select_kernel<false><<<1, threads, 0, stream.get()>>>(scores.data(), state, sequence, forced);
     check(cudaGetLastError());
 }
 } // namespace orpheus::inference

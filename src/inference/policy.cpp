@@ -25,7 +25,7 @@ State start(int prompt, int budget, bool guard_repetition) {
     return state;
 }
 
-int choose_cpu(std::span<const ops::BF> scores) {
+int choose_cpu(std::span<const ops::BF> scores, SelectionMath math) {
     if (scores.size() != vocabulary) throw std::invalid_argument("expected 3419 logits");
     float values[vocabulary];
     int best = 0;
@@ -36,15 +36,39 @@ int choose_cpu(std::span<const ops::BF> scores) {
         if (values[i] > values[best]) best = i;
     }
     const float peak = values[best];
-    // Mirror select_kernel's per-thread sums, tree and fused weighted sum.
+    // Mirror select_kernel's per-thread sums, tree and weighted sum.
     // Reordering either reduction can move a near-half ID across a rounding boundary.
-    float totals[selection_threads]{};
+    const bool aria = math == SelectionMath::aria;
+    const int lanes = aria ? aria_lanes : selection_threads;
+    float totals[aria_lanes]{};
     for (int i = 0; i < vocabulary; ++i) {
         values[i] = std::exp(values[i] - peak);
-        totals[i % selection_threads] += values[i];
+        totals[i % lanes] += values[i];
     }
-    for (int d = selection_threads / 2; d; d /= 2)
-        for (int t = 0; t < d; ++t) totals[t] += totals[t + d];
+    auto reduce = [](float* x, int n) {
+        for (int d = n / 2; d; d /= 2)
+            for (int t = 0; t < d; ++t) x[t] += x[t + d];
+    };
+    if (aria) {
+        for (int i = 0; i < aria_lanes; i += 32) {
+            reduce(totals + i, 32);
+            totals[i / 32] = totals[i];
+        }
+        reduce(totals, 32);
+        // A five-ID interval intersects at most two aligned groups of four.
+        float mass[2]{}, weighted[2]{};
+        const int first = std::max(0, best - 2);
+        for (int i = first; i <= std::min(vocabulary - 1, best + 2); ++i) {
+            if (i != best && i < 392) continue;
+            const int group = i / 4 - first / 4;
+            const float p = values[i] / totals[0];
+            volatile float product = p * float(i);
+            mass[group] += p;
+            weighted[group] += product;
+        }
+        return int(std::round((weighted[0] + weighted[1]) / (mass[0] + mass[1] + 1e-9f)));
+    }
+    reduce(totals, lanes);
 
     float sum = 0, weighted = 0;
     for (int i = std::max(0, best - 2); i <= std::min(vocabulary - 1, best + 2); ++i) {

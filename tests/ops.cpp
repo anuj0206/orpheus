@@ -44,6 +44,16 @@ void pointwise(const Stream& s) {
     Vector param(affine.span());
     layer_norm(h, param, param, h, s);
     for (float v : read(x, s)) REQUIRE(v == 1);
+    std::vector<float> varied(2 * 768, 7.f);
+    for (int i = 0; i < 768; ++i) varied[i] = float(i % 8);
+    x.upload(varied, s);
+    layer_norm(h, param, param, h, s, true);
+    const auto normalized = read(x, s);
+    for (int i = 0; i < 768; ++i) {
+        const double expected = 1. + (varied[i] - 3.5) / std::sqrt(5.25 + 1e-5);
+        REQUIRE(std::abs(expected - normalized[i]) < 2e-6);
+        REQUIRE(normalized[768 + i] == 1.f);
+    }
     gelu(y, y, s);
     for (auto v : read(b, s)) REQUIRE(std::abs(float(v) - 1.9545f) < .005f);
     expect_error<std::invalid_argument>([&] { lookup(4095); });

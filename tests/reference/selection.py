@@ -34,5 +34,13 @@ if __name__ == "__main__":
     files = sorted(args.directory.glob("*.bf16"))
     if not files:
         parser.error("no BF16 traces found")
+    # Match the warmed TorchScript graph used for steady-state generation.
+    # The first invocation can round an exactly half-integral ID differently.
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+        scores = torch.full((1, 3419), -100., dtype=torch.bfloat16, device="cuda")
+        scores[:, 404:406] = 0
+        for _ in range(3):
+            choice = tr.recalculate_tok_ids(scores, scores.argmax(-1))
+        assert choice.item() == 405, "review pinned Aria rounding before comparing rows"
     for path in files:
         print(json.dumps(replay(path)), flush=True)

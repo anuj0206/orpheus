@@ -61,8 +61,8 @@ Comparison compare(std::span<const BF> row) {
 }
 
 void measure(const Trace& trace, const std::string& key, const std::filesystem::path& folder,
-             const Result* live = nullptr) {
-    const auto gpu = fixture::choices(trace);
+             const Result* live = nullptr, SelectionMath math = SelectionMath::fused) {
+    const auto gpu = fixture::choices(trace, math);
     if (live) require(gpu.size() == live->steps && gpu.back() == live->last &&
                       live->tokens.size() <= gpu.size() &&
                       std::equal(live->tokens.begin(), live->tokens.end(), gpu.begin()), "production mismatch");
@@ -73,7 +73,7 @@ void measure(const Trace& trace, const std::string& key, const std::filesystem::
         const auto row = std::span(trace.logits).subspan(i * vocabulary, vocabulary);
         const auto test = compare(row);
         for (int j = 0; j < 4; ++j) misses[j] += int(std::nearbyint(test.mean[j])) != gpu[i];
-        const auto cpu = choose_cpu(row);
+        const auto cpu = choose_cpu(row, math);
         current += cpu != gpu[i];
         fp64 += int(std::nearbyint(test.fp64)) != gpu[i];
         if ((int(std::nearbyint(test.mean[0])) != gpu[i] || cpu != gpu[i] ||
@@ -134,6 +134,27 @@ void stress(const std::filesystem::path& folder) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 4 && std::string_view(argv[1]) == "--replay-aria") {
+        namespace fs = std::filesystem;
+        fs::create_directories(argv[3]);
+        require(!fs::equivalent(argv[2], argv[3]), "use a new directory for replay");
+        int count = 0;
+        for (const auto& entry : fs::directory_iterator(argv[2])) {
+            if (entry.path().extension() != ".bf16") continue;
+            const auto bytes = entry.file_size();
+            require(bytes && bytes % (vocabulary * sizeof(BF)) == 0 &&
+                    bytes <= capacity * vocabulary * sizeof(BF), "invalid trace size");
+            Trace trace;
+            trace.logits.resize(bytes / sizeof(BF));
+            std::ifstream input(entry.path(), std::ios::binary);
+            input.exceptions(std::ios::failbit | std::ios::badbit);
+            input.read(reinterpret_cast<char*>(trace.logits.data()), bytes);
+            measure(trace, entry.path().stem().string(), argv[3], nullptr, SelectionMath::aria);
+            ++count;
+        }
+        require(count > 0, "no input traces");
+        return 0;
+    }
     if (argc == 6 && std::string_view(argv[1]) == "--branch") {
         branch(argv[2], argv[3], std::stoi(argv[4]), std::stoi(argv[5]));
         return 0;

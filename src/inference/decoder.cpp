@@ -111,6 +111,11 @@ std::size_t AttentionPlan::scratch_floats() const {
 }
 
 AttentionPlan DecoderOptions::resolve_attention(const DeviceProfile& device) const {
+    if (step_rounding != Rounding::standard) {
+        if (attention || step_rounding == Rounding::tiled_prefill)
+            throw std::invalid_argument("step rounding requires reference attention");
+        return {};
+    }
     if (attention) return *attention;
     AttentionPlan plan;
     // M5.4 validated this GPU and execution mode. Keep the other layouts
@@ -224,27 +229,29 @@ struct Decoder::Impl {
         Matrix<float> z(normalized, {n, hidden});
         Matrix<BF> temp(a, {n, hidden}), attended(b, {n, hidden});
         Matrix<BF> qkv(wide, {n, 3 * hidden});
-        layer_norm(x, layer.self.weight, layer.self.bias, z, stream);
+        layer_norm(x, layer.self.weight, layer.self.bias, z, stream, options.welford);
         project(layer.qkv, z, qkv);
         const auto length = position ? attention_capacity : n;
         auto k = layer.self_k.slice<1>(0, length), v = layer.self_v.slice<1>(0, length);
         write_kv(qkv.slice<1>(hidden, hidden), qkv.slice<1>(2 * hidden, hidden),
                  k, v, stream, position);
         attention(Attention::causal, qkv.slice<1>(0, hidden), k, v, attended, stream, position,
-                  self, attention_scratch);
+                  self, attention_scratch, position ? options.step_rounding : Rounding::standard);
         linear.project(layer.out, attended, temp);
         residual(x, temp, x, stream);
 
-        layer_norm(x, layer.cross.weight, layer.cross.bias, z, stream);
+        layer_norm(x, layer.cross.weight, layer.cross.bias, z, stream, options.welford);
         Matrix<BF> query(wide, {n, hidden});
         to_bf16(z, temp, stream);
         linear.project(layer.query, temp, query);
         attention(Attention::cross, query, layer.cross_k, layer.cross_v, attended, stream, nullptr,
-                  position ? attention_plan.cross : AttentionConfig{}, attention_scratch);
+                  position ? attention_plan.cross : AttentionConfig{}, attention_scratch,
+                  !position && n == 1 && options.tile_prefill ? Rounding::tiled_prefill :
+                  n == 1 ? options.step_rounding : Rounding::standard);
         linear.project(layer.cross_out, attended, temp);
         residual(x, temp, x, stream);
 
-        layer_norm(x, layer.mlp.weight, layer.mlp.bias, z, stream);
+        layer_norm(x, layer.mlp.weight, layer.mlp.bias, z, stream, options.welford);
         Matrix<BF> mlp(wide, {n, 4 * hidden});
         project(layer.up, z, mlp);
         gelu(mlp, mlp, stream);
@@ -275,10 +282,10 @@ struct Decoder::Impl {
         }
         Matrix<float> last(normalized, {1, hidden});
         Matrix<BF> cast(a, {1, hidden});
-        layer_norm(x.slice<0>(n - 1, 1), final_norm.weight, final_norm.bias, last, stream);
+        layer_norm(x.slice<0>(n - 1, 1), final_norm.weight, final_norm.bias, last, stream, options.welford);
         to_bf16(last, cast, stream);
         linear.project(head, cast, logits);
-        select(logits, state.data(), ids.data(), stream, forced);
+        select(logits, state.data(), ids.data(), stream, forced, options.selection);
     }
 
     std::size_t bucket(int valid) const {

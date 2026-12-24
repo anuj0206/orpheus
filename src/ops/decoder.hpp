@@ -17,7 +17,7 @@ void embed(TensorView<const int, std::dynamic_extent> ids, std::size_t first_pos
 void residual(Matrix<const float> x, Matrix<const BF> update, Matrix<float> out,
               const Stream& stream); // out may equal x
 void layer_norm(Matrix<const float> x, Vector weight, Vector bias, Matrix<float> out,
-                const Stream& stream);
+                const Stream& stream, bool welford = false);
 void gelu(Matrix<const BF> x, Matrix<BF> out, const Stream& stream); // in-place allowed
 void to_bf16(Matrix<const float> x, Matrix<BF> out, const Stream& stream);
 void unpack(Int8Projection projection, Matrix<BF> out, const Stream& stream);
@@ -74,7 +74,11 @@ struct AttentionConfig {
         return splits > 1 ? 12 * 66 * std::size_t(splits) : 0;
     }
 };
+// Numerical probes for the one-query reference kernel only.
+enum class Rounding { standard, tiled_prefill, scaled, normalized, scaled_normalized };
+
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
                Matrix<BF> out, const Stream& stream, const int* device_position = nullptr,
-               AttentionConfig config = {}, std::span<float> scratch = {});
+               AttentionConfig config = {}, std::span<float> scratch = {},
+               Rounding rounding = Rounding::standard);
 } // namespace orpheus::ops
