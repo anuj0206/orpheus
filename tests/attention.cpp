@@ -1,0 +1,220 @@
+#include "check.hpp"
+#include "ops/decoder.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <random>
+
+using namespace orpheus;
+using namespace orpheus::ops;
+
+namespace {
+constexpr int capacity = 4096, width = 64, channels = 768, packed = 3 * channels;
+constexpr int positions[] = {1, 2, 7, 8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 129,
+                             255, 256, 257, 439, 511, 512, 513, 1023, 1024, 1025,
+                             1499, 1500, 1501, 2047, 2048, 2049, 4095, 4096};
+
+struct Reference {
+    // Independent source layout. Compute from the original packed rows, never
+    // from the device cache or its strides. Each head uses FP64 throughout.
+    const BF* rows;
+    int checked = 0;
+    double worst = 0;
+
+    void verify(int query, int visible, const BF* actual) {
+        std::vector<double> scores(visible);
+        for (int head = 0; head < channels; head += width) {
+            const auto* q = rows + query * packed + head;
+            for (int i = 0; i < visible; ++i) {
+                const auto* k = rows + i * packed + channels + head;
+                double dot = 0;
+                for (int j = 0; j < width; ++j) dot += double(float(q[j])) * float(k[j]);
+                scores[i] = dot / std::sqrt(double(width));
+            }
+            const double peak = *std::max_element(scores.begin(), scores.end());
+            double sum = 0, output[width]{};
+            for (int i = 0; i < visible; ++i) {
+                const auto* v = rows + i * packed + 2 * channels + head;
+                const double weight = std::exp(scores[i] - peak);
+                sum += weight;
+                for (int j = 0; j < width; ++j) output[j] += weight * float(v[j]);
+            }
+            for (int j = 0; j < width; ++j) {
+                const double expected = output[j] / sum;
+                const double result = float(actual[head + j]);
+                const double error = std::abs(expected - result);
+                // One BF16 rounding plus a small FP32 reduction allowance.
+                if (!std::isfinite(result) || error > 1e-5 + 0.004 * std::abs(expected)) {
+                    std::cerr << "query=" << query << " visible=" << visible << " channel="
+                              << head + j << " expected=" << expected << " got=" << result << '\n';
+                    throw std::runtime_error("attention differs from FP64");
+                }
+                worst = std::max(worst, error);
+                ++checked;
+            }
+        }
+    }
+};
+
+void replay(const char* path) {
+    SafeFile file(path);
+    Stream stream;
+    DeviceBuffer<BF> keys(capacity * channels), values(capacity * channels);
+    DeviceBuffer<BF> k(capacity * channels), v(capacity * channels), q(channels), y(channels);
+    DeviceBuffer<int> position(1);
+    std::vector<BF> actual(channels);
+    auto read = [&](const std::string& name, std::size_t n) {
+        const auto& item = file.index().tensors.at(name);
+        REQUIRE((item.spec == TensorSpec{DType::bf16, {n, channels}}));
+        std::vector<BF> data(n * channels);
+        file.read(item.offset, std::as_writable_bytes(std::span(data)));
+        return data;
+    };
+    int checked = 0;
+    for (const auto& [name, item] : file.index().tensors) {
+        if (!name.ends_with(".q")) continue;
+        const auto base = name.substr(0, name.size() - 1);
+        const bool self = base.ends_with(".self.");
+        REQUIRE(self || base.ends_with(".cross."));
+        const auto n = file.index().tensors.at(base + "k").spec.shape.at(0);
+        REQUIRE(n > 0 && n <= capacity && (self || n == 1500));
+        const auto query = read(name, 1), key = read(base + "k", n);
+        const auto value = read(base + "v", n), expected = read(base + "out", 1);
+        const int last = int(n - 1);
+        q.upload(query, stream);
+        k.upload(key, stream);
+        v.upload(value, stream);
+        position.upload({&last, 1}, stream);
+        const std::size_t length = self ? capacity : n;
+        Cache<BF> kc(keys.span(), {12, length, width}), vc(values.span(), {12, length, width});
+        check(cudaMemsetAsync(keys.data(), 0xff, keys.span().size_bytes(), stream.get()));
+        check(cudaMemsetAsync(values.data(), 0xff, values.span().size_bytes(), stream.get()));
+        write_kv(Matrix<BF>(k.span(), {n, channels}), Matrix<BF>(v.span(), {n, channels}),
+                 kc.slice<1>(0, n), vc.slice<1>(0, n), stream);
+        attention(self ? Attention::causal : Attention::cross, Matrix<BF>(q.span(), {1, channels}),
+                  kc, vc, Matrix<BF>(y.span(), {1, channels}), stream, self ? position.data() : nullptr);
+        y.download(actual, stream);
+        stream.synchronize();
+        int changed = 0;
+        float peak = 0;
+        for (int i = 0; i < channels; ++i) {
+            const float reference = float(expected[i]);
+            const float delta = std::abs(float(actual[i]) - reference);
+            REQUIRE(std::isfinite(delta) && delta <= 1e-4f + .008f * std::abs(reference));
+            peak = std::max(peak, delta);
+            changed += delta != 0;
+        }
+        std::cout << base << " n=" << n << " changed=" << changed << " max_abs=" << peak << '\n';
+        ++checked;
+    }
+    REQUIRE(checked == 4 * 6 * 2);
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (argc == 2) {
+        replay(argv[1]);
+        return 0;
+    }
+    REQUIRE(argc == 1);
+    Stream stream;
+    std::mt19937 rng(42);
+    std::vector<BF> input(capacity * packed);
+    for (auto& x : input) x = BF(float(int(rng() % 193) - 96) / 64.f);
+    Reference ref{input.data()};
+    DeviceBuffer<BF> data(input.size()), kb(capacity * channels), vb(capacity * channels);
+    DeviceBuffer<BF> y(439 * channels);
+    DeviceBuffer<int> index(1);
+    data.upload(input, stream);
+    Matrix<BF> rows(data.span(), {capacity, packed}), out(y.span(), {439, channels});
+    auto q = rows.slice<1>(0, channels), k = rows.slice<1>(channels, channels);
+    auto v = rows.slice<1>(2 * channels, channels);
+    Cache<BF> keys(kb.span(), {12, capacity, width}), values(vb.span(), {12, capacity, width});
+    std::vector<BF> result(y.size());
+    auto read = [&](int n) {
+        y.download(std::span(result).first(n * channels), stream);
+        stream.synchronize();
+    };
+    auto poison = [&](DeviceBuffer<BF>& buf) {
+        check(cudaMemsetAsync(buf.data(), 0xff, buf.span().size_bytes(), stream.get()));
+    };
+    poison(kb);
+    poison(vb);
+    int filled = 0;
+    for (int n : positions) {
+        // Fill the gap in bulk, then append just the last key using a device
+        // position. Unused slots are NaN, so even a zero-weight read fails.
+        const int last = n - 1;
+        if (last > filled) {
+            const auto gap = last - filled;
+            write_kv(k.slice<0>(filled, gap), v.slice<0>(filled, gap),
+                     keys.slice<1>(filled, gap), values.slice<1>(filled, gap), stream);
+        }
+        index.upload({&last, 1}, stream);
+        write_kv(k.slice<0>(last, 1), v.slice<0>(last, 1), keys, values, stream, index.data());
+        const auto query = q.slice<0>(last, 1);
+        attention(Attention::causal, query, keys, values, out.slice<0>(0, 1), stream, index.data());
+        attention(Attention::causal, query, keys.slice<1>(0, n), values.slice<1>(0, n),
+                  out.slice<0>(1, 1), stream);
+        read(2);
+        ref.verify(last, n, result.data());
+        for (int i = 0; i < channels; ++i) REQUIRE(float(result[i]) == float(result[i + channels]));
+        filled = n;
+    }
+
+    // A full cache may contain valid-looking leftovers from a longer request.
+    // Rewind the logical prefix and compare every prefill row to cached decode.
+    constexpr int prompt = 439;
+    attention(Attention::causal, q.slice<0>(0, prompt), keys.slice<1>(0, prompt),
+              values.slice<1>(0, prompt), out, stream);
+    read(prompt);
+    const auto prefill = result;
+    std::vector<int> indices(prompt);
+    for (int i = 0; i < prompt; ++i) {
+        indices[i] = i;
+        index.upload({&indices[i], 1}, stream);
+        attention(Attention::causal, q.slice<0>(i, 1), keys, values,
+                  out.slice<0>(i, 1), stream, index.data());
+    }
+    read(prompt);
+    for (int i = 0; i < prompt * channels; ++i) REQUIRE(float(result[i]) == float(prefill[i]));
+
+    // Multi-query suffix after a long prefix, ending at the final physical slot.
+    constexpr int suffix = 5;
+    attention(Attention::causal, q.slice<0>(capacity - suffix, suffix), keys, values,
+              out.slice<0>(0, suffix), stream);
+    read(suffix);
+    for (int i = 0; i < suffix; ++i) {
+        const int pos = capacity - suffix + i;
+        ref.verify(pos, pos + 1, result.data() + i * channels);
+    }
+
+    // Deliberately different head strides, as can occur with separate views.
+    const auto cross_k = keys.slice<1>(0, 1500);
+    Cache<BF> cross_v(vb.span(), {12, 1500, width});
+    write_kv(k.slice<0>(0, 1500), v.slice<0>(0, 1500), cross_k, cross_v, stream);
+    attention(Attention::cross, q.slice<0>(0, prompt), cross_k, cross_v, out, stream);
+    read(prompt);
+    for (int i : {0, 1, 127, 256, 438}) ref.verify(i, 1500, result.data() + i * channels);
+
+    auto query = q.slice<0>(0, 1), dest = out.slice<0>(0, 1);
+    for (int inactive : {-1, capacity}) {
+        poison(y);
+        index.upload({&inactive, 1}, stream);
+        write_kv(k.slice<0>(0, 1), v.slice<0>(0, 1), keys, values, stream, index.data());
+        attention(Attention::causal, query, keys, values, dest, stream, index.data());
+        read(1);
+        for (int c = 0; c < channels; ++c) REQUIRE(float(result[c]) == 0);
+    }
+    expect_error<std::invalid_argument>([&] {
+        attention(Attention::cross, query, cross_k, cross_v, dest, stream, index.data());
+    });
+    expect_error<std::invalid_argument>([&] {
+        attention(Attention::causal, q.slice<0>(0, prompt), keys, values, out, stream, index.data());
+    });
+    std::cout << ref.checked << " outputs checked against FP64, max abs error " << ref.worst
+              << ", " << prefill.size() << " prefill/decode outputs identical\n";
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}
