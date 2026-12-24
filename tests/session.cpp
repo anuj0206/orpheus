@@ -79,6 +79,24 @@ Transcript playing() {
 
 void failures() {
     const std::vector<float> pcm(45*s, 0.1f);
+    // A padded final window loops with ten seconds of history and again
+    // without history. The midpoint retry must preserve held state and time.
+    Session tail([](const WindowRequest& r) {
+        if (r.origin == 0) return ok(r);
+        if (r.origin == 10*s)
+            return ok(r, {{Kind::note_on,24*s,60,75}, {Kind::pedal_down,26*s,-1,0}});
+        if (r.origin == 20*s || r.origin == 30*s)
+            return WindowResult{{}, 0, WindowStop::repetition};
+        REQUIRE(r.origin == 25*s && r.requested.begin == 5*s && r.requested.end == 9*s);
+        REQUIRE(r.valid && r.valid->begin == 0 && r.valid->end == 9*s);
+        REQUIRE(std::ranges::equal(r.prompt, std::vector<int>{65,0,390,518}));
+        REQUIRE(r.pcm[9*s-1] != 0 && r.pcm[9*s] == 0);
+        return ok(r, {{Kind::pedal_up,31*s,-1,0}, {Kind::note_end,32*s,60,0}});
+    });
+    REQUIRE(tail.push(std::span(pcm).first(34*s)));
+    const auto& recovered = tail.finish();
+    REQUIRE(recovered.complete() && recovered.stats.retries == 2);
+    REQUIRE(recovered.events.size() == 4 && recovered.events.back().value.sample == 32*s);
     for (bool strict : {false, true}) {
         Session session([](const WindowRequest& r) {
             if (r.origin+r.requested.begin == 20*s) {

@@ -192,6 +192,28 @@ struct Session::Impl {
                     }
                 }
             }
+            // At EOF both the full history and a cold restart can loop on
+            // room noise. Retain half the history and rebase the prompt and
+            // audio together. Never infer silence from a failed decode.
+            if (!result.complete && result.stop == WindowStop::repetition &&
+                finished && range.end == out.samples && local.begin == stride &&
+                range.begin >= stride && !unresolved && opt.prompt == PromptMode::timeline) {
+                const auto left = range.begin - stride/2;
+                const auto start = Clock::now();
+                ids = timeline.prompt(left, range.begin, false);
+                out.stats.prompt_ms += elapsed(start);
+                if (ids.size() < 4095) {
+                    const SampleRange tail{stride/2, range.end-left};
+                    ++out.stats.retries;
+                    auto retry = launch({pcm.subspan(left-origin), ids, left,
+                                         SampleRange{0, tail.end}, tail, 4096, opt.cancel});
+                    if (fatal(retry.stop)) return;
+                    if (retry.complete || retry.covered.end > result.covered.end) {
+                        actual_origin = left;
+                        result = std::move(retry);
+                    }
+                }
+            }
             if (result.complete && result.covered == range) {
                 timeline.accept(result, actual_origin, range, owned);
                 unresolved = false;

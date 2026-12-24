@@ -40,7 +40,7 @@ Orpheus fills missing history with silence at startup. It keeps ten seconds of r
 
 Preview-only sessions retain bounded audio history. With either output option, the process holds the take in memory until stop (about 3.84 MB of sample data per minute). No raw recording is written unless you request `--save-wav`. The WAV contains the 16 kHz mono float samples fed to the model and is written before MIDI refinement. It is subject to the 32-bit RIFF size limit. Closing the process abruptly can lose the in-memory take.
 
-`-o` starts a separate offline pass after the preview decoder is released. If a gap remains, Orpheus retries with centered windows. An incomplete transcription prevents MIDI export. For important takes, request a WAV so you can retry transcription later. The MIDI contains sustained note durations. The terminal reports pedal predictions separately.
+`-o` starts a separate offline pass after the preview decoder is released. If the decoder keeps repeating in the final window, Orpheus can retry with five seconds of prior audio. If a gap remains, Orpheus retries with centered windows. An incomplete transcription prevents MIDI export. For important takes, request a WAV so you can retry transcription later. The MIDI contains sustained note durations. The terminal reports pedal predictions separately.
 
 ## Verification
 
