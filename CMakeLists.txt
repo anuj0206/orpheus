@@ -22,6 +22,13 @@ if(NOT nlohmann_json_FOUND)
     FetchContent_MakeAvailable(json)
 endif()
 
+include(FetchContent)
+FetchContent_Declare(miniaudio
+    URL https://raw.githubusercontent.com/mackron/miniaudio/0.11.23/miniaudio.h
+    URL_HASH SHA256=7e4f3f13c8fe66df2080ac3dd12a89193e3c2463cb7f067c798abd7331cd8ee6
+    DOWNLOAD_NO_EXTRACT TRUE)
+FetchContent_MakeAvailable(miniaudio)
+
 add_library(orpheus-format STATIC
     src/model/safetensors.cpp
     src/model/schema.cpp
@@ -45,12 +52,14 @@ add_library(orpheus STATIC
     src/inference/policy.cpp
     src/inference/decoder.cpp
     src/inference/window.cpp
+    src/audio/input.cpp
+    src/audio/miniaudio.cpp
     src/audio/wav.cpp
     src/cuda/kernels/select.cu
     src/cuda/kernels/attention.cu
     src/cuda/kernels/pointwise.cu
     src/cuda/kernels/projection.cu)
-target_include_directories(orpheus PUBLIC include PRIVATE src)
+target_include_directories(orpheus PUBLIC include PRIVATE src ${miniaudio_SOURCE_DIR})
 target_compile_features(orpheus PUBLIC cxx_std_20)
 target_link_libraries(orpheus PRIVATE CUDA::cudart CUDA::cublas CUDA::cufft orpheus-format)
 
@@ -109,6 +118,9 @@ if(BUILD_TESTING)
     orpheus_test(ops tests/ops.cpp gpu)
     orpheus_test(attention tests/attention.cpp gpu)
     orpheus_test(policy tests/policy.cpp gpu)
+    orpheus_program(test_input tests/input.cpp)
+    add_test(NAME audio_input COMMAND test_input)
+    set_tests_properties(audio_input PROPERTIES LABELS cpu)
     target_link_libraries(test_ops PRIVATE orpheus-op-checks)
     target_link_libraries(test_smoke PRIVATE CUDA::cublas CUDA::cufft)
 
