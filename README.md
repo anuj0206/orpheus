@@ -4,6 +4,8 @@ Orpheus is a piano transcription project built around Aria-AMT. The first goal i
 
 Start with the [native build and tests](docs/development.md), then [prepare the model](docs/model-format.md) and [run the decoder](docs/decoder.md). M4 generates tokens from saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. Native audio encoding, file stitching and MIDI export remain future work.
 
+[M5.0](benchmarks/native/m5-parity.md) traces the two open musical discrepancies through matched token histories. [M5.1](benchmarks/native/m5.md) measures native decoder latency, GPU kernels, launch overhead and polling before optimization.
+
 The six experiments below use a separate research environment on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
 
 [Experiment 1 results and reproduction](benchmarks/experiment1.md) cover upstream eager and compiled inference, saved reference tensors and the repeated pedal-token failure.

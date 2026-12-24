@@ -114,3 +114,69 @@ foreach ($mode in "int8", "bf16") {
 ~~~
 
 Finally, run `python tests/reference/decoder_validation.py probes` in WSL. It joins the eager, compiled and native counts, checks replay against the bulk output, and removes raw token sequences from the saved report.
+
+## M5.0 diagnostic replay
+
+See [the investigation and commands](../benchmarks/native/m5-parity.md). An optional forced prefix ends at the requested ID count, even in the middle of a polling group. A full-length prefix still forces the entire trace. These diagnostics copy logits to the host and must stay outside timed runs.
+
+## M5.1 native profiling
+
+Use a CUDA developer shell with Nsight Systems and Compute on PATH, the prepared models and the M4 short and long fixtures. Build a separate Release executable. The opt-in flag only adds capture markers to the benchmark executable. For a split toolkit, point `ORPHEUS_PROFILER_INCLUDE` and `ORPHEUS_NVTX_INCLUDE` at the directories containing `cuda_profiler_api.h` and `nvtx3/nvToolsExt.h` respectively.
+
+~~~powershell
+cmake --preset release -B build/m5/native -DORPHEUS_PROFILE_DECODER=ON
+cmake --build build/m5/native --target orpheus-decoder
+$exe = (Resolve-Path build/m5/native/orpheus-decoder.exe).Path
+$out = "build/m5"
+~~~
+
+### Baseline
+
+Run without any profiler attached. `--bench-bulk` enables the repetition guard. The original `--bench` remains unguarded. Each process runs both fixtures with rotating intervals 1, 4 and 8, one reference pass, a warmup per interval and five samples per interval. Keep other GPU work and builds separate. To match the recorded ordering, collect run 1 before the traces and runs 2 and 3 after the Systems captures and Compute decode sample.
+
+~~~powershell
+foreach ($run in 1,2,3) {
+    $suffix = if ($run -eq 1) { "" } else { "-$run" }
+    $modes = if ($run -eq 2) { "bf16","int8" } else { "int8","bf16" }
+    foreach ($mode in $modes) {
+        & $exe --bench-bulk "build/piano-$mode.safetensors" build/m4 |
+            Set-Content "$out/$mode-bench$suffix.jsonl" -Encoding ascii
+        if ($LASTEXITCODE) { throw "Failed $mode run $run" }
+    }
+}
+~~~
+
+### Timeline
+
+Capture exactly one warmed bulk request per process, with model loading, two prior requests and the output comparison outside the measured range. No score copies or per-layer instrumentation. The application checks that tokens, completion and stopping match the warmup.
+
+~~~powershell
+foreach ($case in "int8-short-0-p4","int8-long-1-p4","bf16-long-1-p4","bf16-short-0-p4","int8-long-1-p1","int8-long-1-p8") {
+    $fixture, $poll = $case -split "-p"
+    $mode = $fixture.Split("-")[0]
+    nsys.exe profile -f true -o "$out/$case" --trace=cuda,nvtx --sample=none --cpuctxsw=none `
+        --capture-range=cudaProfilerApi --capture-range-end=stop `
+        $exe --profile "build/piano-$mode.safetensors" "build/m4/$fixture.safetensors" $poll
+    if ($LASTEXITCODE) { throw "Failed capture $case" }
+    nsys.exe export --type=sqlite --force-overwrite=true -o "$out/$case.sqlite" "$out/$case.nsys-rep"
+    if ($LASTEXITCODE) { throw "Failed export $case" }
+}
+~~~
+
+### Hardware counters
+
+The INT8 long trace has 19 audio launches followed by 137 prefill launches, then 107 launches per scheduled step. Sample the first block including the embedding during prefill and at zero-based choice 249 (`156 + 248 * 107 = 26692`). These offsets depend on the kernel layout and cuBLAS implementation. Verify them before using a new build. Nsight Compute requires access to performance counters.
+
+~~~powershell
+$metrics = "gpu__time_duration.sum,sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,lts__t_sector_hit_rate.pct,smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct,launch__waves_per_multiprocessor"
+foreach ($phase in "decode","prefill") {
+    $skip, $count = if ($phase -eq "decode") { 26692,18 } else { 19,23 }
+    ncu.exe --profile-from-start off --clock-control none --cache-control none `
+        --launch-skip $skip --launch-count $count --metrics $metrics --csv --page raw `
+        --log-file "$out/$phase-ncu.csv" $exe --profile build/piano-int8.safetensors build/m4/int8-long-1.safetensors 4
+    if ($LASTEXITCODE) { throw "Failed counters for $phase" }
+}
+python benchmarks/native/analyze_decoder.py build/m5
+~~~
+
+The standard-library analyzer uses the Windows Nsight Systems 2026.3 SQLite schema and Nsight Compute raw CSV units. Run with assertions enabled. The analyzer checks launch order, activity accounting, expected polling copies and attention shapes. It assigns roles by the known eager schedule. Update that mapping before using fused kernels or graph traces. Keep full traces under `build`. Compare the three compact files with the [M5.1 report](../benchmarks/native/m5.md).

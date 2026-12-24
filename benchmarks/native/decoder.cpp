@@ -3,6 +3,13 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#ifdef ORPHEUS_PROFILE_DECODER
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <cuda_profiler_api.h>
+#include <nvtx3/nvToolsExt.h>
+#endif
 
 namespace {
 using namespace orpheus;
@@ -326,6 +333,13 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
         // Resume native selection inside a polling group and across a poll.
         auto guarded = Request::bulk(encoder, prompt);
         matching(free, decoder.generate(guarded, nullptr, std::span(choices).first(5)));
+        // Override a genuine choice, then check that the next ID comes from
+        // the fresh logits even though the forced buffer still contains old IDs.
+        const int override_id = free.tokens[0] == 389 ? 390 : 389;
+        Trace resumed;
+        const auto fork = decoder.generate({encoder, prompt, 2, 4}, &resumed, {&override_id, 1});
+        require(fork.steps == 2 && fork.tokens.size() == 2 && fork.tokens[0] == override_id &&
+                fork.tokens[1] == choose_cpu(row(resumed.logits, 1)), "failed to resume greedy decoding");
         for (auto invalid : {std::vector<int>{-1}, {vocabulary}, {193, 428, 405}}) {
             bool rejected = false;
             try { decoder.generate({encoder, prompt, 2}, nullptr, invalid); }
@@ -360,10 +374,41 @@ bool verify(Decoder& decoder, SafeFile& file, const std::string& key, json repor
     return exact;
 }
 
-void measure(Decoder& decoder, SafeFile& file, const std::string& key, const json& base) {
+#ifdef ORPHEUS_PROFILE_DECODER
+void profile(Decoder& decoder, const std::string& mode, const char* path, int poll) {
+    SafeFile file(path);
+    const auto encoder = read<float>(file, "encoder", {1500, 768});
+    const auto prompt = ids(file, "prompt");
+    auto r = Request::bulk(encoder, prompt);
+    r.poll = poll;
+    const auto expected = decoder.generate(r);
+    require(expected.stop == Stop::eos || expected.stop == Stop::window, "incomplete profile window");
+    // Warm cuBLAS, the allocator, and NVTX injection before capture.
+    nvtxRangePushA("warmup");
+    matching(expected, decoder.generate(r));
+    nvtxRangePop();
+    check(cudaProfilerStart());
+    nvtxRangePushA("orpheus.generate");
+    const auto start = Clock::now();
+    const auto result = decoder.generate(r);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    nvtxRangePop();
+    check(cudaProfilerStop());
+    matching(expected, result);
+    const json output{{"case", std::filesystem::path(path).stem().string()}, {"precision", mode},
+                      {"gpu", current_device().name}, {"prompt", prompt.size()}, {"poll", poll},
+                      {"polls", result.polls}, {"steps", result.steps}, {"scheduled", result.scheduled},
+                      {"stop", name(result.stop)}, {"wall_ms", ms},
+                      {"prefill_ms", result.prefill_ms}, {"decode_ms", result.decode_ms}};
+    std::cout << output.dump() << std::endl;
+}
+#endif
+
+void measure(Decoder& decoder, SafeFile& file, const std::string& key, const json& base, bool bulk) {
     const auto encoder = read<float>(file, "encoder", {1500, 768});
     const auto prompt = ids(file, "prompt");
     Request r{encoder, prompt, key == "short-0" ? 256 : 1024};
+    r.guard_repetition = bulk;
     const auto reference = decoder.generate(r);
     require(reference.stop == (key == "short-0" ? Stop::eos : Stop::window), "unexpected stop");
     constexpr int samples = 5;
@@ -392,7 +437,7 @@ void measure(Decoder& decoder, SafeFile& file, const std::string& key, const jso
     }
     for (auto& [poll, d] : data) {
         json report = base;
-        report.update({{"benchmark", "decoder"}, {"prompt", prompt.size()}, {"poll", poll},
+        report.update({{"benchmark", "decoder"}, {"guard", bulk}, {"prompt", prompt.size()}, {"poll", poll},
                        {"steps", reference.steps}, {"scheduled", d.scheduled}, {"polls", d.polls},
                        {"stop", name(reference.stop)}, {"warmup", 1}, {"samples", samples}});
         auto summarize = [&](std::string stage, std::vector<double>& v) {
@@ -413,11 +458,22 @@ int main(int argc, char** argv) try {
     const std::string_view action = argc > 1 ? argv[1] : "";
     const bool diagnose = action == "--diagnose";
     const bool windows = action == "--generate" || action == "--compare" || diagnose;
-    const bool suite = action == "--verify" || action == "--strict" || action == "--bench";
+    const bool bench = action == "--bench" || action == "--bench-bulk";
+    const bool suite = action == "--verify" || action == "--strict" || bench;
+#ifdef ORPHEUS_PROFILE_DECODER
+    if (action == "--profile") {
+        if (argc != 5 || (std::string_view(argv[4]) != "1" && std::string_view(argv[4]) != "4" &&
+                          std::string_view(argv[4]) != "8"))
+            throw std::invalid_argument("usage: orpheus-decoder --profile MODEL WINDOW 1|4|8");
+        auto model = std::make_shared<Model>(Model::load(argv[2]));
+        Decoder decoder(model);
+        profile(decoder, precision_name(model->precision()), argv[3], argv[4][0] - '0');
+        return 0;
+    }
+#endif
     if (!(windows && argc >= 4) && !(suite && argc == 4))
-        throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench MODEL FIXTURE_DIR"
+        throw std::invalid_argument("usage: orpheus-decoder --verify|--strict|--bench|--bench-bulk MODEL FIXTURE_DIR"
                                     " or --generate|--compare|--diagnose MODEL WINDOW [WINDOW ...]");
-    const bool bench = action == "--bench";
     bool exact = true;
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     const std::string mode = precision_name(model->precision());
@@ -455,7 +511,7 @@ int main(int argc, char** argv) try {
         json base{{"precision", mode}, {"case", key}, {"gpu", current_device().name},
                   {"driver_api", driver}, {"runtime", runtime}, {"model_bytes", model->payload().size()},
                   {"workspace_bytes", decoder.workspace_bytes()}};
-        if (bench) measure(decoder, file, key, base);
+        if (bench) measure(decoder, file, key, base, action == "--bench-bulk");
         else if (!verify(decoder, file, key, base)) exact = false;
     }
     if (!exact) {
