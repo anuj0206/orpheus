@@ -7,6 +7,7 @@ namespace orpheus::ops {
 struct EncoderProbe {
     bool reverse_tiles = false;
     bool welford = false;
+    CudaEvent* convolved{};
 };
 
 // Views borrow the model. The caller owns one stream, cuBLAS and scratch.

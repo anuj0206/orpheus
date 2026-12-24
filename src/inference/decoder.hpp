@@ -65,6 +65,12 @@ std::vector<WindowEvent> parse_events(std::span<const int> complete);
 // The view is valid only during this synchronous callback.
 using PreviewCallback = std::function<void(std::span<const WindowEvent>)>;
 
+// Optional, caller-owned events. Resolve only after the normal final transfer.
+struct AudioProfile {
+    CudaEvent features, convolved, encoded, cross_kv;
+    float frontend_ms{}, convolution_ms{}, encoder_blocks_ms{}, cross_kv_ms{}, prompt_ms{};
+};
+
 // One synchronous window. Spans refer to host memory.
 struct Request {
     std::span<const float> encoder; // [1500,768]
@@ -74,6 +80,7 @@ struct Request {
     std::stop_token cancel{};
     bool guard_repetition = false; // preserve unmodified reference traces by default
     PreviewCallback on_preview{}; // empty for final-only output
+    AudioProfile* profile{}; // diagnostic PCM requests only
 
     static Request bulk(std::span<const float> encoder, std::span<const int> prompt,
                         Workload workload = Workload::interactive) {

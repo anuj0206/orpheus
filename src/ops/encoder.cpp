@@ -79,6 +79,7 @@ void Encoder::run(Matrix<const float> features, Matrix<float> x, const Linear& l
     const auto& w = *impl_;
     conv(features, w.conv1, w.bias1, first, "conv1");
     conv(first, w.conv2, w.bias2, second, "conv2");
+    if (probe.convolved) probe.convolved->record(stream);
     rounded_add(w.position, second, x, stream);
     snapshot(trace, stream, "position", x);
 

@@ -236,7 +236,7 @@ struct Decoder::Impl {
     // The first decoder residual plane stays live through cross-KV preparation.
     // Other captured addresses may be overwritten, never moved. The single
     // stream orders each phase before the next one reuses its temporary bytes.
-    void encode(std::span<const float> pcm, std::span<float> readback) {
+    void encode(std::span<const float> pcm, std::span<float> readback, AudioProfile* profile) {
         auto phase = [&] {
             arena.rewind();
             arena.reserve<std::byte>(Linear::workspace_bytes, 256);
@@ -245,14 +245,18 @@ struct Decoder::Impl {
             return Matrix<float>(arena.reserve<float>(feature_count, 256), {frames, bands});
         };
         input_stage->frontend.run(pcm, phase(), linear, arena);
-        input_stage->encoder.run(phase(), Matrix<float>(residuals, {audio, hidden}), linear, arena, stream);
+        if (profile) profile->features.record(stream);
+        input_stage->encoder.run(phase(), Matrix<float>(residuals, {audio, hidden}), linear, arena, stream,
+                                 {}, {.convolved = profile ? &profile->convolved : nullptr});
+        if (profile) profile->encoded.record(stream);
         if (!readback.empty())
             check(cudaMemcpyAsync(readback.data(), residuals.data(), readback.size_bytes(),
                                   cudaMemcpyDeviceToHost, stream.get()));
     }
 
-    void prepare_audio(std::span<const float> encoder, std::span<const float> pcm, std::span<float> readback) {
-        if (!pcm.empty()) encode(pcm, readback);
+    void prepare_audio(std::span<const float> encoder, std::span<const float> pcm, std::span<float> readback,
+                       AudioProfile* profile) {
+        if (!pcm.empty()) encode(pcm, readback, profile);
         else check(cudaMemcpyAsync(residuals.data(), encoder.data(), encoder.size_bytes(),
                                    cudaMemcpyHostToDevice, stream.get()));
         Matrix<BF> input(wide, {audio, hidden}), k(a, {audio, hidden}), v(b, {audio, hidden});
@@ -403,6 +407,8 @@ struct Decoder::Impl {
                std::span<const float> pcm = {}, std::span<float> readback = {}) {
         if (publishing) throw std::logic_error("cannot reenter decoder during a preview callback");
         validate(r, forced, !pcm.empty());
+        if (r.profile && (pcm.empty() || !readback.empty()))
+            throw std::invalid_argument("audio profiling needs PCM without diagnostic readback");
         const int prompt = int(r.prompt.size());
         State host = start(prompt, r.budget, r.guard_repetition);
         const int limit = std::min(r.budget, sequence_limit - prompt);
@@ -429,7 +435,8 @@ struct Decoder::Impl {
             ids.upload(r.prompt, stream);
             if (!forced.empty()) forced_ids.upload(forced, stream);
             begin.record(stream);
-            prepare_audio(r.encoder, pcm, readback);
+            prepare_audio(r.encoder, pcm, readback, r.profile);
+            if (r.profile) r.profile->cross_kv.record(stream);
             while (host.stop == Stop::running) {
                 const int first = result.scheduled;
                 const int until = std::min(limit, first + r.poll);
@@ -496,6 +503,13 @@ struct Decoder::Impl {
         result.last = host.last;
         result.prefill_ms = prefilled.milliseconds_since(begin);
         result.decode_ms = end.milliseconds_since(prefilled);
+        if (auto* p = r.profile) {
+            p->frontend_ms = p->features.milliseconds_since(begin);
+            p->convolution_ms = p->convolved.milliseconds_since(p->features);
+            p->encoder_blocks_ms = p->encoded.milliseconds_since(p->convolved);
+            p->cross_kv_ms = p->cross_kv.milliseconds_since(p->encoded);
+            p->prompt_ms = prefilled.milliseconds_since(p->cross_kv);
+        }
         if (trace) trace->logits.resize(host.steps * vocabulary);
         return result;
     }
