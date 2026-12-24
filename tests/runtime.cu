@@ -25,7 +25,7 @@ int main() try {
     expect_error<std::invalid_argument>([] { DeviceBuffer<int> invalid(0); });
     expect_error<std::overflow_error>([] { DeviceBuffer<int> invalid(std::dynamic_extent); });
     Stream producer, consumer;
-    Event ready, done;
+    CudaEvent ready, done;
     expect_error<std::logic_error>([&] { ready.wait_on(consumer); });
     DeviceBuffer<int> input(8);
     auto* base = input.data();

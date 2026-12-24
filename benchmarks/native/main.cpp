@@ -30,7 +30,7 @@ int main(int argc, char** argv) try {
     std::array<float, 101> samples{};
     orpheus::DeviceBuffer<unsigned char> data(bytes);
     orpheus::Stream stream;
-    orpheus::Event start, end;
+    orpheus::CudaEvent start, end;
     auto run = [&] { check(cudaMemsetAsync(data.data(), 42, bytes, stream.get())); };
     for (int i = 0; i < warmup; ++i) run();
     for (float& ms : samples) {

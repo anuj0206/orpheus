@@ -18,12 +18,12 @@ private:
     cudaStream_t handle_{};
 };
 
-class Event {
+class CudaEvent {
 public:
-    Event() { check(cudaEventCreate(&handle_)); }
-    ~Event() { cudaEventDestroy(handle_); }
-    Event(const Event&) = delete;
-    Event& operator=(const Event&) = delete;
+    CudaEvent() { check(cudaEventCreate(&handle_)); }
+    ~CudaEvent() { cudaEventDestroy(handle_); }
+    CudaEvent(const CudaEvent&) = delete;
+    CudaEvent& operator=(const CudaEvent&) = delete;
 
     void record(const Stream& stream) {
         check(cudaEventRecord(handle_, stream.get()));
@@ -33,7 +33,7 @@ public:
         require_recorded();
         check(cudaStreamWaitEvent(stream.get(), handle_, 0));
     }
-    float milliseconds_since(const Event& start) const {
+    float milliseconds_since(const CudaEvent& start) const {
         require_recorded();
         start.require_recorded();
         check(cudaEventSynchronize(handle_));

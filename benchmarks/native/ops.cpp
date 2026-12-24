@@ -22,7 +22,7 @@ struct Checks {
     SafeFile file;
     bool measure;
     Stream stream;
-    Event start, end;
+    CudaEvent start, end;
     ScratchArena arena{96 * 1024 * 1024};
     Linear linear{stream, arena.reserve<std::byte>(Linear::workspace_bytes, 256)};
 

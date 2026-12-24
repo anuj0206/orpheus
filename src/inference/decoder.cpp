@@ -153,7 +153,7 @@ struct Decoder::Impl {
 
     std::shared_ptr<const Model> model;
     Stream stream;
-    Event begin, prefilled, end;
+    CudaEvent begin, prefilled, end;
     DeviceBuffer<State> state{1};
     DeviceBuffer<int> ids{capacity}, forced_ids{capacity};
     DeviceBuffer<BF> cache{layers * cache_elements};

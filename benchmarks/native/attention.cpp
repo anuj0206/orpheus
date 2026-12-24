@@ -29,7 +29,7 @@ void sweep(bool self, bool ordered = false) {
     const auto choices = ordered ? Configs(exact) : Configs(regular);
     const int count = int(choices.size()), rounds = ordered ? 12 : count;
     Stream stream;
-    Event start, end;
+    CudaEvent start, end;
     const int stride = self ? capacity : 1500;
     const int plane = stride * channels;
     DeviceBuffer<BF> q(layers * channels), k(layers * plane), v(layers * plane), y(layers * channels);
