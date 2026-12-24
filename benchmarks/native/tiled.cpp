@@ -81,7 +81,7 @@ void isolated(const std::string& id, int n, int samples) {
     }
 }
 
-void windows(const char* path, int samples, char** first, char** last) {
+void windows(const char* path, int samples, char** first, char** last, bool normal) {
     auto model = std::make_shared<Model>(Model::load(path));
     const std::string precision = precision_name(model->precision());
     std::array<std::unique_ptr<Decoder>,count> decoders;
@@ -106,7 +106,7 @@ void windows(const char* path, int samples, char** first, char** last) {
         auto req = prefix ? Request::live({},prompt,[&](std::span<const WindowEvent> events){
             snapshot.assign(events.begin(),events.end());
         }) : Request::bulk({},prompt,Workload::offline);
-        if (prefix) req.budget = 16;
+        if (prefix && !normal) req.budget = 16;
         std::array<Result,count> answers;
         std::vector<float> native(plane), current(plane);
         for (int r = samples > 1 ? -2 : 0; r < samples; ++r) {
@@ -142,13 +142,17 @@ void windows(const char* path, int samples, char** first, char** last) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc >= 4,"usage: orpheus-tiled kernel|MODEL SAMPLES ID ... (one sample audits embeddings)");
+    require(argc >= 4,"usage: orpheus-tiled kernel|MODEL SAMPLES [--normal] ID ... (one sample audits embeddings)");
     const int n = std::stoi(argv[2]);
     require(n > 0, "positive sample count expected");
     if (std::string_view(argv[1]) == "kernel") {
         for (int i = 3; i < argc; ++i)
             for (int rows : {1500,475}) isolated(argv[i],rows,n);
-    } else windows(argv[1],n,argv+3,argv+argc);
+    } else {
+        const bool normal = std::string_view(argv[3]) == "--normal";
+        require(!normal || argc > 4, "missing prefix fixtures");
+        windows(argv[1],n,argv+3+int(normal),argv+argc,normal);
+    }
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

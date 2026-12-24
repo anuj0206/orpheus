@@ -26,10 +26,11 @@ struct Reference {
     // from the device cache or its strides. Each head uses FP64 throughout.
     const BF* rows;
     int checked = 0;
+    int raw_checked = 0, raw_over_limit = 0;
     double worst = 0;
 
     // All variants on the same input share one FP64 calculation.
-    void verify(int query, int visible, const BF* actual, int count = 1) {
+    void verify(int query, int visible, const BF* actual, int count = 1, bool raw_bf16 = false) {
         std::vector<double> scores(visible);
         for (int head = 0; head < channels; head += width) {
             const auto* q = rows + query * packed + head;
@@ -40,12 +41,15 @@ struct Reference {
                 scores[i] = dot / std::sqrt(double(width));
             }
             const double peak = *std::max_element(scores.begin(), scores.end());
-            double sum = 0, output[width]{};
+            double sum = 0, output[width]{}, magnitude[width]{};
             for (int i = 0; i < visible; ++i) {
                 const auto* v = rows + i * packed + 2 * channels + head;
                 const double weight = std::exp(scores[i] - peak);
                 sum += weight;
-                for (int j = 0; j < width; ++j) output[j] += weight * float(v[j]);
+                for (int j = 0; j < width; ++j) {
+                    output[j] += weight * float(v[j]);
+                    if (raw_bf16) magnitude[j] += weight * std::abs(float(v[j]));
+                }
             }
             for (int j = 0; j < width; ++j) {
                 const double expected = output[j] / sum;
@@ -53,7 +57,17 @@ struct Reference {
                     const double result = float(actual[row * channels + head + j]);
                     const double error = std::abs(expected - result);
                     // One BF16 rounding plus a small FP32 reduction allowance.
-                    if (!std::isfinite(result) || error > 1e-5 + 0.004 * std::abs(expected)) {
+                    const double limit = 1e-5 + 0.004 * std::abs(expected);
+                    if (raw_bf16) {
+                        // Include one extra BF16 rounding of the unnormalized
+                        // weights (unit roundoff 1/256) before final rounding.
+                        const double bound = limit + 1.004 * magnitude[j] / (256 * sum);
+                        REQUIRE(std::isfinite(result) && error <= bound);
+                        ++raw_checked;
+                        raw_over_limit += error > limit;
+                        continue;
+                    }
+                    if (!std::isfinite(result) || error > limit) {
                         std::cerr << "query=" << query << " visible=" << visible << " row=" << row
                                   << " channel=" << head + j << " expected=" << expected
                                   << " got=" << result << '\n';
@@ -177,7 +191,7 @@ int main(int argc, char** argv) try {
     poison(kb);
     poison(vb);
     // Padded cache strides, ragged key/query tiles and changing online maxima.
-    // Use the same FP64 limits as the original for both precision-preserving modes.
+    // Use the original FP64 limits for every candidate eligible for parity.
     for (const int n : {1, 15, 63, 64, 65, 129, 1500}) {
         const auto kc = keys.slice<1>(0, n), vc = values.slice<1>(0, n);
         write_kv(k.slice<0>(0, n), v.slice<0>(0, n), kc, vc, stream);
@@ -186,12 +200,24 @@ int main(int argc, char** argv) try {
         read(m);
         const auto native = result;
         for (auto mode : {MultiRow::simt, MultiRow::compensated, MultiRow::ordered}) {
+            if (mode == MultiRow::compensated && !device_profile().native_bf16()) continue;
+            poison(y);
             attention(Attention::cross, q.slice<0>(0, m), kc, vc, out.slice<0>(0, m),
                       stream, nullptr, {}, {}, Rounding::standard, mode);
             read(m);
             if (mode == MultiRow::ordered)
                 REQUIRE(!std::memcmp(result.data(), native.data(), m*channels*sizeof(BF)));
             for (int i = 0; i < m; ++i) ref.verify(i, n, result.data()+i*channels);
+        }
+        if (device_profile().native_bf16()) {
+            // A raw BF16 probability can change the weighted average even
+            // with perfect dot products. Audit the additional rounding with
+            // a separate mathematical control, keeping the strict tests above.
+            poison(y);
+            attention(Attention::cross, q.slice<0>(0, m), kc, vc, out.slice<0>(0, m),
+                      stream, nullptr, {}, {}, Rounding::standard, MultiRow::tensor);
+            read(m);
+            for (int i = 0; i < m; ++i) ref.verify(i, n, result.data()+i*channels, 1, true);
         }
     }
     poison(kb);
@@ -264,6 +290,11 @@ int main(int argc, char** argv) try {
     attention(Attention::cross, q.slice<0>(0, prompt), cross_k, cross_v, out, stream);
     read(prompt);
     for (int i : {0, 1, 127, 256, 438}) ref.verify(i, 1500, result.data() + i * channels);
+    const auto cross_reference = result;
+    attention(Attention::cross, q.slice<0>(0, prompt), cross_k, cross_v, out, stream,
+              nullptr, {}, {}, Rounding::standard, MultiRow::ordered);
+    read(prompt);
+    REQUIRE(!std::memcmp(result.data(), cross_reference.data(), y.size()*sizeof(BF)));
 
     auto query = q.slice<0>(0, 1), dest = out.slice<0>(0, 1);
     for (int i = 0; i < std::size(variants); ++i)
@@ -367,6 +398,8 @@ int main(int argc, char** argv) try {
 
     std::cout << ref.checked << " outputs checked against FP64, max abs error " << ref.worst
               << ", " << prefill.size() << " prefill/decode outputs identical\n";
+    std::cout << "Raw probability diagnostic above native FP64 tolerance: "
+              << ref.raw_over_limit << "/" << ref.raw_checked << '\n';
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
