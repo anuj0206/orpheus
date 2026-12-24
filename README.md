@@ -15,6 +15,8 @@ Use WAV, FLAC or MP3 at 16–96 kHz, mono or stereo. The launcher uses the Relea
 
 ## Performance
 
+[M8.2](benchmarks/native/m82.md) measured 22.68× real time for offline transcription on an RTX 4050 Laptop GPU. The experimental live preview took 28.77 ms per update at the median. In short replays of recorded PCM with 100 ms lookahead, 95% of matched notes were ready within 192 ms of their labeled onset. Sustained endings and pedal changes were less accurate than offline.
+
 The [M8.0 pipeline profile](benchmarks/native/m8.md) measured 21.93× real time on 12 recordings with a resident INT8 model on an RTX 4050 Laptop GPU. An isolated 50 ms update took 139 ms at the median before adding audio lookahead or queueing. Encoder attention and prompt processing account for most of the cost of a short update.
 
 [M8.1](benchmarks/native/m81.md) measured a 1.47× speedup for one encoder attention call with ordered tiling. Offline transcription now uses this kernel for encoder and multi-row prompt cross-attention on the RTX 4050 Laptop GPU. All 12 validation files produced identical MIDI. Other GPUs retain the reference implementation. In simulated INT8 updates, ordered tiling took 100 ms at the median. The experimental Tensor Core kernel took 41 ms and changed some sustained endings.

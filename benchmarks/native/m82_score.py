@@ -90,6 +90,7 @@ def compare(rows, rules, stage):
             group = [r for r in rows if r["rule"] == rule and (not lag or r["lookahead"] == lag)]
             diffs = prior = unique = earlier_unique = 0
             lost, gained, total = Counter(), Counter(), Counter()
+            earlier_lost, earlier_gained = Counter(), Counter()
             for r in group:
                 ref = baseline[key(r)]
                 assert r["prompt_tokens"] == ref["prompt_tokens"]
@@ -103,14 +104,18 @@ def compare(rows, rules, stage):
                     assert r["tokens"][:n] == ref["tokens"][:n]
                 a, b = (events(row, r["end"]-50) for row in (ref,r))
                 diffs += a != b
-                prior += events(ref) != events(r)
+                full_ref, full_candidate = events(ref), events(r)
+                prior += full_ref != full_candidate
                 unique += set(a) != set(b)
-                earlier_unique += set(events(ref)) != set(events(r))
+                earlier_unique += set(full_ref) != set(full_candidate)
+                earlier_lost.update(e[0] for e in set(full_ref)-set(full_candidate) if e[1] < r["end"]-50)
+                earlier_gained.update(e[0] for e in set(full_candidate)-set(full_ref) if e[1] < r["end"]-50)
                 total.update(e[0] for e in a)
                 gained.update(e[0] for e in (Counter(b)-Counter(a)).elements())
                 lost.update(e[0] for e in (Counter(a)-Counter(b)).elements())
             yield dict(stage=stage, rule=rule, lag=lag, **summary(group), changed=diffs,
                        changed_through_end=prior, distinct_changed=unique, distinct_changed_through_end=earlier_unique,
+                       earlier_distinct_lost=earlier_lost, earlier_distinct_gained=earlier_gained,
                        reference=total, gained=gained, lost=lost)
 
 
@@ -166,6 +171,11 @@ def report(traces):
     profile = cases("profile","A",60)
     paced = cases("paced","A",60)
     verify(paced, {key(r): r for r in profile})
+    for low, high in ((0,128), (128,256), (256,512), (512,4096)):
+        group = [r for r in profile if low < r["prompt_tokens"] <= high]
+        if group:
+            yield dict(stage="history", min_tokens=low+1, max_tokens=high, **summary(group),
+                       prompt_ms=dist(r["stages"]["prompt"] for r in group))
     for lag in (None, *LAGS):
         rows = [r for r in profile if not lag or r["lookahead"] == lag]
         ready = [r for r in paced if not lag or r["lookahead"] == lag]
@@ -195,7 +205,8 @@ def report(traces):
     if traces:
         for i in ("1159","951","87"):
             path = ROOT / f"trace-{i}"
-            yield dict(stage="nsys", **analyze(path.with_suffix(".sqlite"), path.with_suffix(".log")))
+            trial, = [r for r in profile if key(r) == (i,150,10050)]
+            yield dict(stage="nsys", **analyze(path.with_suffix(".sqlite"), trial))
 
 
 if __name__ == "__main__":

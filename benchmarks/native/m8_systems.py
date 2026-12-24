@@ -56,15 +56,16 @@ def graph_roles(split_self):
             yield op, "decode." + (role if op in ("blas", "attention") else op)
 
 
-def analyze(path, capture=None):
+def analyze(path, compensated_update=None):
     key = path.stem.removeprefix("trace-")
     field = "prefix16" if key.startswith("prefix-") else "windows"
-    if capture is None:
+    if compensated_update is None:
         recorded = [r for r in map(json.loads, (ROOT / (field+".jsonl")).read_text().splitlines())
                     if r.get("case") == key]
     else:
-        _, row = map(json.loads, capture.read_text().splitlines())
-        recorded = [dict(row, live=True)]
+        # The Windows profiler can consume the child process stdout. As for
+        # M8.0, independently verify the measured schedule against the trace.
+        recorded = [dict(compensated_update, live=True)]
     first = recorded[0]
     assert all((x["steps"], x["scheduled"], x["polls"]) ==
                (first["steps"], first["scheduled"], first["polls"]) for x in recorded)
@@ -88,7 +89,7 @@ def analyze(path, capture=None):
 
     def tally(rows, roles):
         for (_, _, name, grid, _, _), (op, role) in zip(rows, roles, strict=True):
-            if capture is not None and role in ("encoder.attention", "prompt.cross_attention"):
+            if compensated_update is not None and role in ("encoder.attention", "prompt.cross_attention"):
                 assert name == "tensor_attention", (name, role)
                 rows_in = 1500 if role == "encoder.attention" else first["prompt_tokens"]
                 assert grid == (rows_in+63)//64

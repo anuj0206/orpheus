@@ -194,11 +194,13 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 [M8.1](benchmarks/native/m81.md) enabled ordered tiling for offline encoder and multi-row prompt cross-attention on the RTX 4050 Laptop GPU (SM 8.9). Only this candidate reproduced all tested native outputs.
 
-Plan to use compensated Tensor Core attention for both operations in live streaming on this GPU. Retain regular Tensor Core attention as an explicit performance alternative. Compensation cost about 1 ms per matched update and reduced first-layer differences from native. Both Tensor Core variants changed some sustained endings. Keep the current preview baseline available for comparisons and check musical accuracy during paced replay. This decision leaves current runtime defaults unchanged.
+Use compensated Tensor Core attention for both operations in live replay on this GPU. Retain regular Tensor Core attention as an explicit performance alternative. Compensation cost about 1 ms per matched update and reduced first-layer differences from native. Both Tensor Core variants changed some sustained endings. Keep the current preview baseline available for comparisons.
+
+**M8.2 · Provisional updates.** Use [strategy A](benchmarks/native/m82.md) in the live replay path. Give the encoder the entire lookahead. Stop at the first four-choice poll with a complete event at or beyond the requested end. Filter to the current interval before appending history. The internal preview limit is opt-in. A budget stop is partial, so never use it to finalize an offline window. This rule matched the distinct events in every tested interval on fixed histories. Fewer duplicate starts changed some subsequent predictions on independent histories.
 
 ## Decisions deferred until measurement
 
-The [M8.0 integrated profile](benchmarks/native/m8.md) found that generation continued past the available audio in 15 of 24 cases. Next, compare normal decoding with stopping at the end of the requested update or the end of available audio. Hold compensated attention fixed. Check for missed events, out-of-order timestamps and pedal corrections before choosing a live stopping rule.
+The [M8.2 paced replay](benchmarks/native/m82.md#paced-replay-and-accuracy) measured 100 and 150 ms lookahead in three-second sequences. Test longer sessions, rolling window shifts and delayed corrections to note endings and pedal before choosing a commitment policy. B preserved more distinct events with earlier timestamps than A and merits testing on the revision path. Prompt self-attention is a candidate for improving latency with long histories.
 
 - **M7 audio resampling.** Use [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) by default. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
 
