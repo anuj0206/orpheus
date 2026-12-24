@@ -2,7 +2,7 @@
 
 Orpheus is a piano transcription project built around Aria-AMT. The first goal is a native C++20/CUDA engine that converts WAV recordings to MIDI. The longer-term goal is to show notes as a pianist plays and refine the transcription as more audio arrives.
 
-Start with the [native build and tests](docs/development.md), then [prepare the model](docs/model-format.md) and [run the decoder](docs/decoder.md). M4 generates tokens from saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. Native audio encoding, file stitching and MIDI export remain future work.
+Start with the [native build and tests](docs/development.md), then [prepare the model](docs/model-format.md) and [run the decoder](docs/decoder.md). M4 generates tokens from saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. The [experimental M6 window API and CLI](docs/m6.md) now transcribe up to 30 seconds of 16 kHz mono PCM or WAV into timed events. They report up to 20 seconds of output and use the remaining audio as context. See the [M6 review](benchmarks/native/m6.md) for open token and pedal differences. File stitching and MIDI export remain future work.
 
 [M5.0](benchmarks/native/m5-parity.md) traces the two open musical discrepancies through matched token histories. [M5.1](benchmarks/native/m5.md) measures the eager decoder. [M5.2](benchmarks/native/m5-graphs.md) compares a full-capacity graph (C1) with the default bucketed graphs (C2). The [replay experiment](benchmarks/native/m5-replay.md) tests single steps, fixed groups of four and bounded GPU loops.
 

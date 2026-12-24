@@ -47,7 +47,7 @@ The reciprocal multiply matches PyTorch CUDA scalar division. Direct FP32 divisi
 
 Metadata values are strings. The reader supports little-endian 64-bit hosts, a 1 MiB maximum header, and the nonempty F32, I8 and BF16 tensors used here. Tensor offsets are relative to the payload. The loader checks finite floating-point values, positive scales and the symmetric INT8 range. It does not authenticate a checkpoint.
 
-Starting with M4 the loader compacts the staging buffer in file offset order. It rounds the 30 FP32 decoder attention matrices and the vocabulary projection to BF16 once, saving 40,641,024 bytes on device. The 18 prepared projections, embeddings, norms, scales and encoder tensors retain their file types. Use `Model::index()` for the immutable device allocation and `SafeFile::index()` for disk offsets. Both layouts have 256-byte aligned offsets. The historical M2 measurements below used the file layout on the GPU.
+Starting with M4 the loader compacts the staging buffer in file offset order. It rounds the 30 FP32 decoder attention matrices and the vocabulary projection to BF16 once, saving 40,641,024 bytes on device. M6 additionally rounds 36 encoder linear weights and two convolution weights to BF16, saving 86.625 MiB. The 18 prepared decoder projections, embeddings, biases, norms and scales retain their file types. Use `Model::index()` for the immutable device allocation and `SafeFile::index()` for disk offsets. Both layouts have 256-byte aligned offsets. The historical M2 measurements below used the file layout on the GPU.
 
 ## Validation and timing
 

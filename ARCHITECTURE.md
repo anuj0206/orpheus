@@ -154,7 +154,7 @@ Resolve the kernel plan before sizing scratch storage and capturing graphs. Chec
 
 **Load directly.** The initial runtime accepts a complete prepared Safetensors file. Validate the schema version, architecture, precision, layout, quantization metadata, tensor names, shapes, types and byte ranges before upload. An upstream checkpoint should produce a clear conversion instruction. Loading a prepared model requires neither the source checkpoint nor startup quantization. Keep the on-disk layout hardware independent.
 
-**M3 review Q1 · GPU weight layout.** The loader converts the decoder's FP32 attention projections and vocabulary head to BF16 and retains only BF16 for those matrices on the GPU. Embeddings, LayerNorm parameters and quantization scales stay FP32. The 18 selected projections retain their prepared precision. The new device layout has independent offsets and tests against BF16 reference bytes. The prepared file schema remains unchanged. Defer encoder choices until M7.
+**M3 review Q1 · GPU weight layout.** The loader converts the decoder's FP32 attention projections and vocabulary head to BF16 and retains only BF16 for those matrices on the GPU. Embeddings, LayerNorm parameters and quantization scales stay FP32. The 18 selected projections retain their prepared precision. The new device layout has independent offsets and tests against BF16 reference bytes. The prepared file schema remains unchanged. [M6](docs/m6.md) extends this policy to BF16 encoder convolution and dense weights, with FP32 positions and normalization.
 
 **Measure startup.** Report one-time conversion separately from cold and warm time to ready, including file reads, validation and GPU upload. Consider automatic conversion and cache management later if startup measurements or user experience justify supporting the original checkpoint directly.
 
@@ -192,7 +192,7 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 ## Decisions deferred until measurement
 
-- **M6 Q4 and Q5 ? Optimize the encoder later.** Keep the cuBLAS convolution and existing multi-query noncausal attention baselines for M6. After measuring the integrated path, revisit [both kernels independently](docs/m6.md#deferred-kernel-optimization), including layout costs and full-window correctness.
+- **M6 Q4 and Q5. Optimize the encoder later.** Keep the cuBLAS convolution and existing multi-query noncausal attention baselines for M6. After measuring the integrated path, revisit [both kernels independently](docs/m6.md#deferred-kernel-optimization), including layout costs and full-window correctness.
 
 - **INT8 GEMV optimization deferred after [M5.5](benchmarks/native/m55-gemv.md).** Keep the current one-warp-per-row kernel for QKV and both MLP projections. Revisit when profiling the full audio pipeline shows how much these calls contribute to latency. Compare shared improvements such as prefetching and shape specialization against the saved baseline, and check exact native tokens before adoption.
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
