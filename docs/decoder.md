@@ -31,7 +31,16 @@ Decoder eager(model, {.preparation = GraphPreparation::disabled});
 
 These are alternative configurations. Each decoder has its own workspace and graph executables. All buckets within one decoder share the weights, buffers and KV allocation. Captured addresses must remain valid until the stream drains. Capture or launch failures surface as errors. Use Disabled for the explicit eager control.
 
-Prefill and forced diagnostic steps use eager kernels. Free steps replay one graph per token, including the GPU selection and stopping policy. Optional trace copies run outside capture. Each result counts launches per capacity in `replays`, including queued work past a stop. During a polling group the host selects a bucket using the prompt length plus the scheduled choice index. Stopped device state prevents later queued steps from updating KV or publishing choices.
+Prefill and forced diagnostic steps use eager kernels. By default, free steps replay one graph per token (A), including the GPU selection and stopping policy. Optional trace copies run outside capture. Each result counts launches per capacity in `replays`, including queued work past a stop. During a polling group the host selects a bucket using the prompt length plus the scheduled choice index. Stopped device state prevents later queued steps from updating KV or publishing choices.
+
+Two experimental Full configurations compare four-step launches with A. The [replay benchmark](../benchmarks/native/m5-replay.md) covers their costs and stop behavior.
+
+~~~cpp
+Decoder unrolled(model, {.replay = GraphReplay::unrolled}); // B
+Decoder bounded(model, {.replay = GraphReplay::bounded});   // C
+~~~
+
+Both retain single-step graphs alongside their grouped graphs. A group needs four slots in the current poll interval, budget and attention bucket. The scheduler uses single steps for tails, bucket crossings and logit traces. Poll 1 always uses single steps. `grouped_launches` counts the four-slot subset of `replays`. In C the GPU may terminate the group early, so `scheduled` counts reserved slots and `steps` counts actual choices. The host checks for cancellation after each poll.
 
 The native `--generate`, `--verify` and `--strict` commands use the C2 default. The original `--bench`, `--bench-bulk`, `--profile`, `--compare` and `--diagnose` commands preserve their eager baselines. For interleaved eager, C1 and C2 runs, use [the graph benchmark](../benchmarks/native/m5-graphs.md).
 

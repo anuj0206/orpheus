@@ -4,7 +4,7 @@ Orpheus is a piano transcription project built around Aria-AMT. The first goal i
 
 Start with the [native build and tests](docs/development.md), then [prepare the model](docs/model-format.md) and [run the decoder](docs/decoder.md). M4 generates tokens from saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. Native audio encoding, file stitching and MIDI export remain future work.
 
-[M5.0](benchmarks/native/m5-parity.md) traces the two open musical discrepancies through matched token histories. [M5.1](benchmarks/native/m5.md) measures the eager decoder. [M5.2](benchmarks/native/m5-graphs.md) compares single-token CUDA Graph replay with a full-capacity graph (C1) and the default bucketed graphs (C2).
+[M5.0](benchmarks/native/m5-parity.md) traces the two open musical discrepancies through matched token histories. [M5.1](benchmarks/native/m5.md) measures the eager decoder. [M5.2](benchmarks/native/m5-graphs.md) compares a full-capacity graph (C1) with the default bucketed graphs (C2). The [replay experiment](benchmarks/native/m5-replay.md) tests single steps, fixed groups of four and bounded GPU loops.
 
 The six experiments below use a separate research environment on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
 

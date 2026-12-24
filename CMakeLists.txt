@@ -112,7 +112,9 @@ if(BUILD_TESTING)
                          "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
                 add_test(NAME graphs_${mode} COMMAND orpheus-graphs --verify
                          "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
-                set_tests_properties(decoder_${mode} graphs_${mode} PROPERTIES LABELS "gpu;reference"
+                add_test(NAME replay_${mode} COMMAND orpheus-graphs --verify-replay
+                         "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
+                set_tests_properties(decoder_${mode} graphs_${mode} replay_${mode} PROPERTIES LABELS "gpu;reference"
                                      RESOURCE_LOCK gpu TIMEOUT 300)
             endif()
             add_test(NAME model_${mode} COMMAND test_model "${${path_var}}" ${mode})

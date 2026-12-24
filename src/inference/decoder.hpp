@@ -10,9 +10,12 @@ namespace orpheus::inference {
 inline constexpr std::array graph_capacities{128, 256, 512, 1024, 2048, capacity};
 enum class GraphLayout { bucketed, single };
 enum class GraphPreparation { automatic, full, lazy, disabled };
+// Opt-in four-step trials use the single-step graphs for tails and boundaries.
+enum class GraphReplay { single, unrolled, bounded };
 struct DecoderOptions {
     GraphLayout layout = GraphLayout::bucketed;
     GraphPreparation preparation = GraphPreparation::full;
+    GraphReplay replay = GraphReplay::single;
 };
 
 // One synchronous window. Spans refer to host memory.
@@ -37,6 +40,7 @@ struct Result {
     float prefill_ms{}, decode_ms{};
     // Counts scheduled graph launches, including any already queued at stop.
     std::array<int, graph_capacities.size()> replays{};
+    int grouped_launches{}; // subset of replays, each covering four scheduled choices
 };
 
 // Diagnostic copies perturb timing. One row of raw logits per attempted choice.

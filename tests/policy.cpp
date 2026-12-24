@@ -1,5 +1,6 @@
 #include "check.hpp"
 #include "inference/policy.hpp"
+#include "runtime/graph.hpp"
 #include <iostream>
 #include <limits>
 
@@ -51,6 +52,45 @@ int main() try {
     expect_error<std::invalid_argument>([] { start(4095, 1); });
     expect_error<std::invalid_argument>([] { start(0, 1); });
     expect_error<std::invalid_argument>([] { start(1, 0); });
+
+    // Exercise the loop guard independently of the transformer. An empty
+    // body deliberately leaves all token counters unchanged.
+    {
+        DeviceBuffer<int> iterations(1);
+        Graph stalled, decoding;
+        auto control = [&](cudaGraphConditionalHandle handle, bool reset) {
+            loop_condition(handle, reset, iterations.data(), state.data(), 128, stream);
+        };
+        stalled.capture_while(stream, control, [] {});
+        decoding.capture_while(stream, control, [&] {
+            select(Matrix<const BF>(logits.span(), {1, vocabulary}), state.data(), ids.data(), stream);
+        });
+        auto check_loop = [&](Graph& graph, State input, int count, Stop stop, int token) {
+            std::fill(scores.begin(), scores.end(), BF(-30.f));
+            if (token < 0) scores[0] = std::numeric_limits<float>::quiet_NaN();
+            else scores[token] = 20.f;
+            logits.upload(scores, stream);
+            state.upload({&input, 1}, stream);
+            graph.launch(stream);
+            State result{};
+            int passes{};
+            iterations.download({&passes, 1}, stream);
+            state.download({&result, 1}, stream);
+            stream.synchronize();
+            REQUIRE(passes == count && result.stop == stop);
+            REQUIRE(result.steps == (&graph == &stalled || token < 0 ? 0 : count));
+        };
+        check_loop(stalled, start(1, 100), 4, Stop::running, 390);
+        check_loop(decoding, start(1, 100), 1, Stop::eos, 1);
+        check_loop(decoding, start(1, 100), 1, Stop::nonfinite, -1);
+        check_loop(decoding, start(1, 100), 4, Stop::running, 390);
+        check_loop(decoding, start(1, 2), 2, Stop::budget, 390);
+        check_loop(decoding, start(128, 100), 1, Stop::running, 390);
+        check_loop(decoding, start(129, 100), 0, Stop::running, 390);
+        auto stopped = start(1, 100);
+        stopped.stop = Stop::cancelled;
+        check_loop(decoding, stopped, 0, Stop::cancelled, 390);
+    }
 
     // Queue beyond the stop so the GPU must preserve the state and suffix.
     // The supplied expected stop and count are independent of the host policy.

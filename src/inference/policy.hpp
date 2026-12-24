@@ -20,6 +20,11 @@ struct State {
 
 State start(int prompt, int budget, bool guard_repetition = false);
 
+// The loop counter is independent of token progression and reset per launch.
+inline constexpr int replay_group = 4;
+void loop_condition(cudaGraphConditionalHandle handle, bool initialize, int* iterations,
+                    const State* state, int bucket, const Stream& stream);
+
 // Inspect only this continuation. Never count a held pedal or earlier prompt
 // events toward a loop. Keep the suspect IDs for diagnosis and recovery.
 #ifdef __CUDACC__

@@ -5,6 +5,18 @@ namespace orpheus::inference {
 namespace {
 constexpr int threads = 256;
 
+__global__ void condition_kernel(cudaGraphConditionalHandle handle, bool initialize,
+                                 int* iterations, const State* state, int bucket) {
+    // One thread, ordered after selection, even if selection returned early.
+    // A stalled decoder still consumes one iteration on every pass.
+    const int count = initialize ? 0 : *iterations + 1;
+    *iterations = count;
+    const bool more = count < replay_group && state->stop == Stop::running &&
+                      state->steps < state->budget && state->position >= 0 &&
+                      state->position < bucket && state->length < sequence_limit;
+    cudaGraphSetConditional(handle, more ? 1u : 0u);
+}
+
 __global__ void select_kernel(const ops::BF* scores, State* state, int* ids, const int* forced) {
     if (state->stop != Stop::running) return;
     __shared__ float values[vocabulary];
@@ -80,6 +92,12 @@ __global__ void select_kernel(const ops::BF* scores, State* state, int* ids, con
     state->position = state->stop == Stop::running ? state->length - 1 : -1;
 }
 } // namespace
+
+void loop_condition(cudaGraphConditionalHandle handle, bool initialize, int* iterations,
+                    const State* state, int bucket, const Stream& stream) {
+    condition_kernel<<<1, 1, 0, stream.get()>>>(handle, initialize, iterations, state, bucket);
+    check(cudaGetLastError());
+}
 
 void select(ops::Matrix<const ops::BF> scores, State* state, int* sequence,
             const Stream& stream, const int* forced) {

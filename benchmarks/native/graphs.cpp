@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <numeric>
 
 namespace {
 using namespace orpheus;
@@ -146,11 +147,82 @@ void preparation(const std::shared_ptr<const Model>& model) {
     }
 }
 
-void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir) {
+constexpr std::array<DecoderOptions, 3> variants{{
+    {}, {.replay = GraphReplay::unrolled}, {.replay = GraphReplay::bounded}
+}};
+constexpr std::array replay_names{"A", "B", "C"};
+
+int launches(const Result& result) {
+    return std::accumulate(result.replays.begin(), result.replays.end(), 0);
+}
+
+void check_replay(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir) {
+    Decoder a(model), b(model, variants[1]), c(model, variants[2]);
+    require(a.prepared_graphs() == 6 && b.prepared_graphs() == 12 && c.prepared_graphs() == 12,
+            "missing group graphs");
     const std::string mode = precision_name(model->precision());
-    Decoders d(model);
-    Decoder* engines[] = {&d.eager, &d.single, &d.bucketed};
-    constexpr const char* names[] = {"eager", "c1", "c2"};
+    auto compare_group = [&](Request r, std::span<const int> prefix = {}) {
+        const auto ref = a.generate(r, nullptr, prefix);
+        const auto unrolled = b.generate(r, nullptr, prefix);
+        const auto bounded = c.generate(r, nullptr, prefix);
+        for (const auto* result : {&unrolled, &bounded}) {
+            matching(ref, *result);
+            require(result->polls == ref.polls && result->scheduled == ref.scheduled &&
+                    launches(*result) + 3 * result->grouped_launches == launches(ref),
+                    "incorrect grouped step count");
+        }
+        require(unrolled.replays == bounded.replays, "group schedules differ");
+        return bounded;
+    };
+    for (const std::string key : {"short-0", "long-1", "silence-0"}) {
+        const Window clip(dir, mode, key);
+        auto r = clip.bulk();
+        for (int poll : {4, 8}) {
+            r.poll = poll;
+            require(compare_group(r).grouped_launches > 0, "no grouped replay");
+        }
+        r.poll = 1;
+        r.budget = 8;
+        require(compare_group(r).grouped_launches == 0, "crossed a poll boundary");
+        r.poll = 4;
+        r.budget = 11;
+        require(compare_group(r).grouped_launches == 1, "incorrect budget tail");
+    }
+    const Window clip(dir, mode, "short-0");
+    const auto prefix = a.generate(clip.bulk()).tokens;
+    for (int n : {128, 256, 512, 1024, 2048}) {
+        std::vector<int> prompt(n - 5, 391);
+        prompt.back() = 0;
+        // Choices 4 through 7 span the boundary. Only 8 through 11 fit.
+        const auto result = compare_group({clip.encoder, prompt, 12, 4}, std::span(prefix).first(4));
+        require(result.grouped_launches == 1 && result.steps == 12, "group crossed a bucket");
+    }
+    std::cout << mode << " A/B/C match through stops, tails, polls and bucket switches\n";
+}
+
+void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir, bool replay) {
+    const std::string mode = precision_name(model->precision());
+    constexpr std::array<DecoderOptions, 3> layouts{{
+        {.preparation = GraphPreparation::disabled}, {.layout = GraphLayout::single}, {}
+    }};
+    const auto names = replay ? replay_names : std::array{"eager", "c1", "c2"};
+    const auto& configs = replay ? variants : layouts;
+    std::array<std::unique_ptr<Decoder>, 3> engines;
+    if (replay) {
+        for (int round = -1; round < 9; ++round) {
+            for (int i = 0; i < 3; ++i) {
+                const int j = (i + round + 1) % 3;
+                const auto start = Clock::now();
+                Decoder decoder(model, configs[j]);
+                const double ready = elapsed(start);
+                if (round < 0) continue;
+                std::cout << json{{"benchmark", "startup"}, {"precision", mode}, {"mode", names[j]},
+                                  {"round", round}, {"ready_ms", ready},
+                                  {"initial_graphs", decoder.prepared_graphs()}}.dump() << '\n';
+            }
+        }
+    }
+    for (int i = 0; i < 3; ++i) engines[i] = std::make_unique<Decoder>(model, configs[i]);
     // All permutations, twice. Counterbalance ordering across warmed runs.
     constexpr int orders[][3] = {{0,1,2}, {1,2,0}, {2,0,1}, {2,1,0}, {1,0,2}, {0,2,1}};
     for (const std::string key : {"short-0", "long-1"}) {
@@ -158,10 +230,10 @@ void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem:
         for (bool fixed : {true, false}) {
             auto request = clip.bulk();
             if (fixed) request.budget = 64;
-            const auto expected = d.eager.generate(request);
+            const auto expected = engines[0]->generate(request);
             require(expected.stop == (fixed ? Stop::budget : key == "short-0" ? Stop::eos : Stop::window),
                     "unexpected benchmark stop");
-            for (auto* engine : engines) matching(expected, engine->generate(request));
+            for (const auto& engine : engines) matching(expected, engine->generate(request));
             for (int round = 0; round < 12; ++round) {
                 for (int j : orders[round % 6]) {
                     const auto prepared = engines[j]->prepared_graphs();
@@ -169,13 +241,20 @@ void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem:
                     const auto result = engines[j]->generate(request);
                     const double wall = elapsed(start);
                     matching(expected, result);
-                    schedule(result, int(request.prompt.size()), request.poll, 0, j);
+                    if (replay) {
+                        require(result.polls == expected.polls &&
+                                launches(result) + 3 * result.grouped_launches == launches(expected) &&
+                                (j == 0 || result.grouped_launches > 0), "unexpected replay schedule");
+                    } else {
+                        schedule(result, int(request.prompt.size()), request.poll, 0, j);
+                    }
                     require(prepared == engines[j]->prepared_graphs() && result.scheduled == expected.scheduled,
                             "benchmark not warmed or unequal step count");
                     std::cout << json{{"benchmark", fixed ? "fixed64" : "window"}, {"case", key},
                         {"precision", mode}, {"mode", names[j]}, {"round", round}, {"steps", result.steps},
                         {"scheduled", result.scheduled}, {"poll", request.poll}, {"polls", result.polls},
                         {"stop", name(result.stop)}, {"wall_ms", wall}, {"replays", result.replays},
+                        {"grouped_launches", result.grouped_launches},
                         {"prefill_ms", result.prefill_ms}, {"decode_ms", result.decode_ms}}.dump() << '\n';
                 }
             }
@@ -187,12 +266,14 @@ void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem:
 
 int main(int argc, char** argv) try {
     const std::string_view action = argc > 1 ? argv[1] : "";
-    if (!(argc == 4 && (action == "--verify" || action == "--bench")) &&
+    if (!(argc == 4 && (action == "--verify" || action == "--bench" ||
+                         action == "--verify-replay" || action == "--replay")) &&
         !(argc == 3 && action == "--startup"))
-        throw std::invalid_argument("usage: orpheus-graphs --verify|--bench MODEL FIXTURE_DIR or --startup MODEL");
+        throw std::invalid_argument("usage: orpheus-graphs --verify|--bench|--verify-replay|--replay MODEL FIXTURE_DIR or --startup MODEL");
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     if (action == "--startup") preparation(model);
-    else if (action == "--bench") benchmark(model, argv[3]);
+    else if (action == "--bench" || action == "--replay") benchmark(model, argv[3], action == "--replay");
+    else if (action == "--verify-replay") check_replay(model, argv[3]);
     else verify(model, argv[3]);
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

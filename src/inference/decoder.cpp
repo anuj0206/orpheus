@@ -2,6 +2,7 @@
 #include "core/scratch_arena.hpp"
 #include "runtime/graph.hpp"
 #include <algorithm>
+#include <optional>
 #include <variant>
 
 namespace orpheus::inference {
@@ -106,10 +107,14 @@ struct Decoder::Impl {
 
     // Declare last so the graphs release their references before the workspace.
     const DecoderOptions options;
-    std::array<Graph, graph_capacities.size()> graphs;
+    std::optional<DeviceBuffer<int>> iterations;
+    std::array<Graph, graph_capacities.size()> graphs, groups;
 
     Impl(std::shared_ptr<const Model> owner, DecoderOptions config)
         : model(std::move(owner)), options(config) {
+        if (options.replay != GraphReplay::single && options.preparation != GraphPreparation::full)
+            throw std::invalid_argument("grouped replay trials require full preparation");
+        if (options.replay == GraphReplay::bounded) iterations.emplace(1);
         for (int i = 0; i < layers; ++i)
             blocks.push_back(bind_block(*model, i, cache.span().subspan(i * cache_elements, cache_elements)));
         if (options.preparation == GraphPreparation::full) prepare(capacity);
@@ -221,6 +226,22 @@ struct Decoder::Impl {
         graph.launch(stream);
     }
 
+    void prepare_group(std::size_t index) {
+        auto& graph = groups[index];
+        const int limit = graph_capacities[index];
+        auto body = [&] { step(1, 1, nullptr, nullptr, limit); };
+        if (options.replay == GraphReplay::unrolled) {
+            graph.capture(stream, [&] {
+                for (int i = 0; i < replay_group; ++i) body();
+            });
+        } else {
+            graph.capture_while(stream, [&](cudaGraphConditionalHandle handle, bool reset) {
+                loop_condition(handle, reset, iterations->data(), state.data(), limit, stream);
+            }, body);
+        }
+        graph.launch(stream);
+    }
+
     void prepare(int through) {
         if (options.preparation == GraphPreparation::disabled) return;
         const auto last = bucket(through);
@@ -232,6 +253,7 @@ struct Decoder::Impl {
         // Warm the same projections and attention on a private one-token
         // request. Each replay writes position 0 before reading self KV.
         const State initial = start(1, 1);
+        const State grouped = start(1, replay_group);
         const int bos = 0;
         try {
             check(cudaMemsetAsync(cache.data(), 0, cache.span().size_bytes(), stream.get()));
@@ -243,6 +265,10 @@ struct Decoder::Impl {
                 if (graphs[i].ready()) continue;
                 state.upload({&initial, 1}, stream);
                 replay(i);
+                if (options.replay != GraphReplay::single) {
+                    state.upload({&grouped, 1}, stream);
+                    prepare_group(i);
+                }
             }
             state.upload({&initial, 1}, stream);
             stream.synchronize();
@@ -282,8 +308,19 @@ struct Decoder::Impl {
                     } else {
                         // Prefill produced choice 0. Each scheduled decode adds
                         // one key. A stopped GPU suppresses later queued writes.
-                        const auto index = bucket(prompt + result.scheduled);
-                        replay(index);
+                        const int valid = prompt + result.scheduled;
+                        const auto index = bucket(valid);
+                        // Keep poll boundaries, trace copies and capacity changes
+                        // identical across strategies. A partial group uses A.
+                        if (options.replay != GraphReplay::single && !trace &&
+                            until - result.scheduled >= replay_group &&
+                            valid + replay_group - 1 <= graph_capacities[index]) {
+                            groups[index].launch(stream);
+                            ++result.grouped_launches;
+                            result.scheduled += replay_group - 1;
+                        } else {
+                            replay(index);
+                        }
                         ++result.replays[index];
                     }
                     // Selection only reads logits. Keep host copies out of capture.
@@ -297,6 +334,8 @@ struct Decoder::Impl {
                 state.download({&host, 1}, stream);
                 stream.synchronize();
                 ++result.polls;
+                if (host.stop == Stop::running && host.steps != result.scheduled)
+                    throw std::logic_error("decoder failed to advance through scheduled choices");
                 if (host.stop == Stop::running && r.cancel.stop_requested()) host.stop = Stop::cancelled;
                 if (host.stop == Stop::running && result.scheduled == limit)
                     throw std::logic_error("decoder overran step budget");
@@ -330,7 +369,9 @@ Decoder::~Decoder() = default;
 void Decoder::warmup() { impl_->prepare(capacity); }
 
 std::size_t Decoder::prepared_graphs() const {
-    return std::count_if(impl_->graphs.begin(), impl_->graphs.end(), [](const Graph& g) { return g.ready(); });
+    auto ready = [](const Graph& graph) { return graph.ready(); };
+    return std::count_if(impl_->graphs.begin(), impl_->graphs.end(), ready) +
+           std::count_if(impl_->groups.begin(), impl_->groups.end(), ready);
 }
 
 Result Decoder::generate(const Request& r, Trace* trace, std::span<const int> forced) {
@@ -339,6 +380,6 @@ Result Decoder::generate(const Request& r, Trace* trace, std::span<const int> fo
 
 std::size_t Decoder::workspace_bytes() const {
     return impl_->arena.capacity_bytes() + impl_->cache.size() * sizeof(BF) +
-           2 * capacity * sizeof(int) + sizeof(State);
+           2 * capacity * sizeof(int) + sizeof(State) + (impl_->iterations ? sizeof(int) : 0);
 }
 } // namespace orpheus::inference
