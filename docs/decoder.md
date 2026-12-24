@@ -51,7 +51,7 @@ The CPU queues a fixed number of token choices, then reads GPU status and checks
 | Workload | Choices per check | Default use |
 | --- | ---: | --- |
 | `diagnostic` | 1 | Plain C++ request |
-| `interactive` | 4 | `Request::bulk` and `--generate` |
+| `interactive` | 4 | `Request::live`, `Request::bulk` and `--generate` |
 | `delayed` | 8 | Opt in for delayed transcription |
 | `offline` | 16 | Opt in for offline processing |
 
@@ -65,6 +65,26 @@ auto result = decoder.generate(request);
 ~~~powershell
 & $decoder --generate build/piano-int8.safetensors --poll offline build/m4/int8-short-0.safetensors
 ~~~
+
+## Live window previews
+
+For offline use, `Request::bulk(encoder, prompt, Workload::offline)` returns a single result through `generate`. The CLI also stays final-only for every polling interval. Use `Request::live` in C++ to see provisional events during the same synchronous call.
+
+~~~cpp
+std::vector<WindowEvent> preview;
+auto request = Request::live(encoder, prompt, [&](std::span<const WindowEvent> snapshot) {
+    preview.assign(snapshot.begin(), snapshot.end());
+});
+auto result = decoder.generate(request);
+~~~
+
+Each changed snapshot replaces the previous preview for this window. Start with an empty preview. A poll that completes several events publishes them together. A poll with only a partial event or EOS sends no duplicate. A repetition stop can shorten the preview or clear it entirely. Check the returned `result.stop` for completion, cancellation or failure.
+
+Events use window-relative milliseconds. A note onset waits for pitch, timestamp and velocity. A sustained note ending carries pitch and timestamp. Pedal up and down carry a timestamp. Prompt history stays out of the preview. Cross-window revisions and final commitment belong to the future session layer.
+
+The callback runs on the decoding thread after the poll synchronizes. Its span expires on return. Copy any events needed later, keep the callback short and leave the request and decoder inputs unchanged. A stop request from the callback prevents submission of the next group. Reentering the same decoder through `generate` or `warmup` throws. A callback exception propagates to the caller and the decoder can be reused.
+
+Live requests copy just the scheduled token slots for each group alongside the status read. The host parses up to the valid length, excluding any suspect suffix. Offline requests skip these transfers and download tokens once at the end. The `preview_int8` and `preview_bf16` tests compare live and offline results, including the usable token prefix, and exercise retractions, cancellation and error recovery.
 
 ## Repetition guard
 

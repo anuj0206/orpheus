@@ -12,11 +12,14 @@ int main() try {
     const Request raw{};
     REQUIRE(raw.poll == 1 && !raw.guard_repetition);
     const auto bulk = Request::bulk({}, {});
-    REQUIRE(bulk.poll == 4 && bulk.guard_repetition);
+    REQUIRE(bulk.poll == 4 && bulk.guard_repetition && !bulk.on_preview);
+    const auto live = Request::live({}, {}, [](std::span<const WindowEvent>) {});
+    REQUIRE(live.poll == 4 && live.guard_repetition && live.on_preview);
+    expect_error<std::invalid_argument>([] { Request::live({}, {}, {}); });
     for (auto [workload, interval] : {std::pair{Workload::diagnostic, 1}, {Workload::interactive, 4},
                                       {Workload::delayed, 8}, {Workload::offline, 16}}) {
         const auto request = Request::bulk({}, {}, workload);
-        REQUIRE(request.poll == interval && request.guard_repetition);
+        REQUIRE(request.poll == interval && request.guard_repetition && !request.on_preview);
     }
     expect_error<std::invalid_argument>([] { poll_interval(static_cast<Workload>(-1)); });
 

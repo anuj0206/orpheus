@@ -102,6 +102,8 @@ if(BUILD_TESTING)
     endif()
     set(ORPHEUS_DECODER_FIXTURES "" CACHE PATH "Trace directory from tests/reference/decoder.py")
     orpheus_program(test_model tests/model.cpp)
+    orpheus_program(test_preview tests/preview.cpp)
+    target_include_directories(test_preview PRIVATE benchmarks/native)
     foreach(mode IN ITEMS int8 bf16)
         string(TOUPPER "${mode}" upper)
         set(path_var "ORPHEUS_${upper}_MODEL")
@@ -114,7 +116,10 @@ if(BUILD_TESTING)
                          "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
                 add_test(NAME replay_${mode} COMMAND orpheus-graphs --verify-replay
                          "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}")
-                set_tests_properties(decoder_${mode} graphs_${mode} replay_${mode} PROPERTIES LABELS "gpu;reference"
+                add_test(NAME preview_${mode} COMMAND test_preview
+                         "${${path_var}}" "${ORPHEUS_DECODER_FIXTURES}/${mode}-short-0.safetensors")
+                set_tests_properties(decoder_${mode} graphs_${mode} replay_${mode} preview_${mode}
+                                     PROPERTIES LABELS "gpu;reference"
                                      RESOURCE_LOCK gpu TIMEOUT 300)
             endif()
             add_test(NAME model_${mode} COMMAND test_model "${${path_var}}" ${mode})

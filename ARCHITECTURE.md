@@ -122,7 +122,9 @@ An optional warmup call can finish preparing the remaining graphs before recordi
 
 **M5.2 Q4 · Graph ownership.** Each decoder owns its workspace, stream and graph executables. Keep captured pointers stable and share the immutable model across decoders.
 
-**M5.2 Q5 · CPU polling.** Use C, a [fixed interval per request](docs/decoder.md#polling-by-workload). Start with one choice for diagnostics, four for interactive use, eight for delayed transcription and sixteen for offline processing. Retain the existing raw and guarded defaults of one and four. The GPU checks each choice for termination. The CPU checks cancellation before submission and between groups. Publication of provisional events remains a separate session decision.
+**M5.2 Q5 · CPU polling.** Use C, a [fixed interval per request](docs/decoder.md#polling-by-workload). Start with one choice for diagnostics, four for interactive use, eight for delayed transcription and sixteen for offline processing. Retain the existing raw and guarded defaults of one and four. The GPU checks each choice for termination. The CPU checks cancellation before submission and between groups.
+
+**M5.2 Q5 · Result publication.** Use B for live requests and A for offline requests. At each poll, publish the [live window preview](docs/decoder.md#live-window-previews) if the complete event prefix changed. Replace the previous snapshot so that a repetition stop can retract pedal events. Offline requests transfer the continuation once at the end. Both paths return one owned window result. The session owns revisions across windows, absolute time and commitment.
 
 **M3 review Q4 · Attention specialization.** Use the existing attention kernel for prefill and single-token decode throughout M4. In M5, develop separate CUDA implementations for the two workloads. Retain the M3 kernel as a correctness reference. Profile integrated prefill and decode separately, starting with tiled cross-attention prefill if it remains the largest cost.
 
@@ -160,7 +162,7 @@ Expose `Engine` and `Session` through the C++ library. Keep model storage, works
 | --- | --- |
 | File | Transcribe a recording into finalized events and completed notes. Export MIDI from committed events. |
 | Session | Own one recording's timeline, prompt and musical history. For live use, accept buffered audio, publish revisions and flush the tail on finish. |
-| Window | Run one synchronous inference request and return owned tokens, stopping information and optional timings. Keep this interface experimental for tests and benchmarks. |
+| Window | Run one synchronous request, optionally preview provisional events at polls, then return owned tokens, stopping information and optional timings. Keep this interface experimental. |
 
 Implement window and offline transcription first. For live use, schedule synchronous calls on a worker. The audio callback only timestamps and buffers samples. The worker publishes ordered updates for the UI without holding up capture.
 

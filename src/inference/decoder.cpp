@@ -49,18 +49,38 @@ Block bind_block(const Model& model, int layer, std::span<BF> cache) {
             kv(capacity), kv(capacity), kv(audio), kv(audio)};
 }
 
-int complete_events(std::span<const int> tokens) {
+// Return the usable token count, optionally decoding newly completed events.
+int complete_events(std::span<const int> tokens, std::vector<WindowEvent>* events = nullptr) {
+    using Kind = WindowEvent::Kind;
     std::size_t i = 0;
     while (i + 1 < tokens.size()) {
         const int opener = tokens[i], time = tokens[i + 1];
         if (opener < 133 || opener > 390 || time < 418 || time >= vocabulary) break;
+        const int ms = (time - 418) * 10;
         if (opener <= 260) {
             if (i + 2 == tokens.size() || tokens[i + 2] < 392 || tokens[i + 2] >= 418) break;
+            if (events) events->push_back({Kind::note_on, ms, opener - 133, (tokens[i + 2] - 392) * 5});
             ++i;
+        } else if (events) {
+            if (opener <= 388) events->push_back({Kind::note_end, ms, opener - 261});
+            else events->push_back({opener == 389 ? Kind::pedal_up : Kind::pedal_down, ms});
         }
         i += 2;
     }
     return int(i);
+}
+
+bool update_preview(Result& result, int usable, std::vector<WindowEvent>& events) {
+    const int previous = result.complete;
+    // Usually only the unfinished tail and the new tokens need parsing.
+    // A repetition stop can withdraw even previously complete pedal pairs.
+    if (usable < previous) {
+        events.clear();
+        result.complete = 0;
+    }
+    const auto prefix = std::span(result.tokens).first(usable);
+    result.complete += complete_events(prefix.subspan(result.complete), &events);
+    return result.complete != previous;
 }
 
 void validate(const Request& r, std::span<const int> forced) {
@@ -105,6 +125,7 @@ struct Decoder::Impl {
     Norm final_norm = norm(*model, "decoder.ln");
     Weight head = model->tensor<BF, vocabulary, hidden>("decoder.output.weight");
     std::vector<Block> blocks;
+    bool publishing = false;
 
     // Declare last so the graphs release their references before the workspace.
     const DecoderOptions options;
@@ -244,6 +265,7 @@ struct Decoder::Impl {
     }
 
     void prepare(int through) {
+        if (publishing) throw std::logic_error("cannot warm up during a preview callback");
         if (options.preparation == GraphPreparation::disabled) return;
         const auto last = bucket(through);
         const auto first = bucket(1);
@@ -280,6 +302,7 @@ struct Decoder::Impl {
     }
 
     Result run(const Request& r, Trace* trace, std::span<const int> forced) {
+        if (publishing) throw std::logic_error("cannot reenter decoder during a preview callback");
         validate(r, forced);
         const int prompt = int(r.prompt.size());
         State host = start(prompt, r.budget, r.guard_repetition);
@@ -294,14 +317,23 @@ struct Decoder::Impl {
             trace->blocks.resize(layers * prompt * hidden);
             trace->logits.resize(limit * vocabulary);
         }
+        std::vector<WindowEvent> events;
+        if (r.on_preview) {
+            result.tokens.resize(limit);
+            events.reserve(limit / 2);
+        }
         try {
+            // Early stops can leave unused slots in the last live transfer.
+            if (r.on_preview)
+                check(cudaMemsetAsync(ids.data() + prompt, 0, limit * sizeof(int), stream.get()));
             state.upload({&host, 1}, stream);
             ids.upload(r.prompt, stream);
             if (!forced.empty()) forced_ids.upload(forced, stream);
             begin.record(stream);
             prepare_audio(r.encoder);
             while (host.stop == Stop::running) {
-                const int until = std::min(limit, result.scheduled + r.poll);
+                const int first = result.scheduled;
+                const int until = std::min(limit, first + r.poll);
                 for (; result.scheduled < until; ++result.scheduled) {
                     const auto* prefix = std::size_t(result.scheduled) < forced.size() ? forced_ids.data() : nullptr;
                     if (!result.scheduled || prefix || options.preparation == GraphPreparation::disabled) {
@@ -332,23 +364,34 @@ struct Decoder::Impl {
                     if (!result.scheduled) prefilled.record(stream);
                 }
                 end.record(stream);
+                // Copy just this poll's slots before the existing status wait.
+                if (r.on_preview)
+                    ids.download(std::span(result.tokens).subspan(first, until - first), stream, prompt + first);
                 state.download({&host, 1}, stream);
                 stream.synchronize();
                 ++result.polls;
                 if (host.stop == Stop::running && host.steps != result.scheduled)
                     throw std::logic_error("decoder failed to advance through scheduled choices");
+                if (r.on_preview && update_preview(result, host.length - prompt - host.suspect, events)) {
+                    publishing = true;
+                    r.on_preview(events);
+                    publishing = false;
+                }
                 if (host.stop == Stop::running && r.cancel.stop_requested()) host.stop = Stop::cancelled;
                 if (host.stop == Stop::running && result.scheduled == limit)
                     throw std::logic_error("decoder overran step budget");
             }
             result.tokens.resize(host.length - prompt);
-            ids.download(result.tokens, stream, prompt);
-            stream.synchronize();
+            if (!r.on_preview) {
+                ids.download(result.tokens, stream, prompt);
+                stream.synchronize();
+                result.complete = complete_events(std::span(result.tokens).first(result.tokens.size() - host.suspect));
+            }
         } catch (...) {
+            publishing = false;
             cudaStreamSynchronize(stream.get()); // drain borrowed inputs and trace destinations
             throw;
         }
-        result.complete = complete_events(std::span(result.tokens).first(result.tokens.size() - host.suspect));
         result.stop = host.stop;
         result.steps = host.steps;
         result.last = host.last;

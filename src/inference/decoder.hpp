@@ -2,9 +2,11 @@
 
 #include "inference/policy.hpp"
 #include <array>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <stop_token>
+#include <utility>
 
 namespace orpheus::inference {
 // C1 uses just the largest C2 capacity. The KV allocation is always full-size.
@@ -33,6 +35,19 @@ constexpr int poll_interval(Workload workload) {
     throw std::invalid_argument("unknown decoder workload");
 }
 
+struct WindowEvent {
+    enum class Kind { note_on, note_end, pedal_up, pedal_down };
+    Kind kind;
+    int time_ms;       // relative to the current window
+    int pitch = -1;    // pedal events have no pitch
+    int velocity = 0;  // only used for note_on
+    bool operator==(const WindowEvent&) const = default;
+};
+
+// Replace the previous provisional window, including on shrink or clear.
+// The view is valid only during this synchronous callback.
+using PreviewCallback = std::function<void(std::span<const WindowEvent>)>;
+
 // One synchronous window. Spans refer to host memory.
 struct Request {
     std::span<const float> encoder; // [1500,768]
@@ -41,11 +56,20 @@ struct Request {
     int poll = poll_interval(Workload::diagnostic);
     std::stop_token cancel{};
     bool guard_repetition = false; // preserve unmodified reference traces by default
+    PreviewCallback on_preview{}; // empty for final-only output
 
     static Request bulk(std::span<const float> encoder, std::span<const int> prompt,
                         Workload workload = Workload::interactive) {
         return {.encoder = encoder, .prompt = prompt, .poll = poll_interval(workload),
                 .guard_repetition = true};
+    }
+
+    static Request live(std::span<const float> encoder, std::span<const int> prompt,
+                        PreviewCallback publish) {
+        if (!publish) throw std::invalid_argument("live request needs a preview callback");
+        auto request = bulk(encoder, prompt);
+        request.on_preview = std::move(publish);
+        return request;
     }
 };
 

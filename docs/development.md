@@ -43,7 +43,9 @@ The initial benchmark times 16 MiB device fills, excluding setup, warmup and res
 
 Use [the M3 reference harness](decoder-ops.md) for individual CUDA operations. The default `ops` test uses synthetic inputs without any checkpoint. The optional `ops_reference` test and `orpheus-bench --ops` use the same per-operation comparisons against a saved PyTorch fixture.
 
-The [native decoder](decoder.md) adds checkpoint-free `policy` and `attention` tests, two optional generation tests and an optional replay of real attention inputs. Use `orpheus-decoder` for saved-window generation, strict comparison and eager timings. When both prepared models and the decoder fixtures are configured, `graphs_int8` and `graphs_bf16` also check C1 and C2 against eager. Use `orpheus-graphs` for the [layout and preparation benchmarks](../benchmarks/native/m5-graphs.md).
+The [native decoder](decoder.md) adds checkpoint-free `policy` and `attention` tests and an optional replay of real attention inputs. Each configured precision with decoder fixtures adds generation, graph layout, replay and [live preview](decoder.md#live-window-previews) checks. Run `ctest --preset release -R preview` to isolate the preview tests.
+
+Use `orpheus-decoder` for saved-window generation, strict comparison and eager timings. Use `orpheus-graphs` for the [layout and preparation benchmarks](../benchmarks/native/m5-graphs.md).
 
 ## Attention checks
 
