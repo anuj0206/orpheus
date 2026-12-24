@@ -1,4 +1,5 @@
 #include "decoder_fixture.hpp"
+#include "attention_plan.hpp"
 #include <nlohmann/json.hpp>
 #include <chrono>
 #include <cmath>
@@ -451,6 +452,12 @@ void measure(Decoder& decoder, SafeFile& file, const std::string& key, const jso
 } // namespace
 
 int main(int argc, char** argv) try {
+    DecoderOptions options;
+    if (argc >= 3 && std::string_view(argv[1]) == "--attention") {
+        options.attention = fixture::parse_plan(argv[2]);
+        argc -= 2;
+        argv += 2;
+    }
     const std::string_view action = argc > 1 ? argv[1] : "";
     const bool diagnose = action == "--diagnose";
     const bool windows = action == "--generate" || action == "--compare" || diagnose;
@@ -462,7 +469,8 @@ int main(int argc, char** argv) try {
             throw std::invalid_argument("usage: orpheus-decoder --profile MODEL WINDOW POLL");
         const int poll = parse_poll(argv[4]);
         auto model = std::make_shared<Model>(Model::load(argv[2]));
-        Decoder decoder(model, {.preparation = GraphPreparation::disabled});
+        options.preparation = GraphPreparation::disabled;
+        Decoder decoder(model, options);
         profile(decoder, precision_name(model->precision()), argv[3], poll);
         return 0;
     }
@@ -482,7 +490,6 @@ int main(int argc, char** argv) try {
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     const std::string mode = precision_name(model->precision());
     // Preserve the historical eager benchmark, diagnostic and profiler controls.
-    DecoderOptions options;
     if (bench || diagnose || action == "--compare") options.preparation = GraphPreparation::disabled;
     Decoder decoder(model, options);
     if (windows) {

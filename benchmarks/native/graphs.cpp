@@ -28,9 +28,10 @@ struct Window {
 
 struct Decoders {
     Decoder eager, single, bucketed;
-    explicit Decoders(const std::shared_ptr<const Model>& model)
-        : eager(model, {.preparation = GraphPreparation::disabled}),
-          single(model, {.layout = GraphLayout::single}), bucketed(model) {}
+    explicit Decoders(const std::shared_ptr<const Model>& model, AttentionPlan plan = {})
+        : eager(model, {.preparation = GraphPreparation::disabled, .attention = plan}),
+          single(model, {.layout = GraphLayout::single, .attention = plan}),
+          bucketed(model, {.attention = plan}) {}
 };
 
 // Independent schedule oracle. The prompt produces choice zero, then
@@ -112,6 +113,41 @@ void verify(const std::shared_ptr<const Model>& model, const std::filesystem::pa
         matching(expected, other.generate(request));
     }
     std::cout << mode << " eager, C1 and C2 agree across polls and boundaries\n";
+}
+
+void verify_attention(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir) {
+    const std::string mode = precision_name(model->precision());
+    const Window clip(dir, mode, "short-0");
+    AttentionPlan plan;
+    plan.cross = {256, 8};
+    plan.self.fill({128, 16});
+    require(plan.scratch_floats() == 12 * 16 * 66, "wrong split workspace");
+    {
+        // Compare layouts using identical math. Prefill still uses the reference.
+        Decoders d(model, plan);
+        auto r = clip.bulk();
+        r.budget = 32;
+        compare(d, r);
+        const int eos = 1;
+        compare(d, r, {&eos, 1}, 1);
+    }
+    // The scheduled key count crosses 128 within a poll. Eager must choose
+    // the same per-bucket implementation as C2 even on a forced prefix.
+    plan.self[0] = {256, 1};
+    plan.self[1] = {128, 4};
+    Decoder eager(model, {.preparation = GraphPreparation::disabled, .attention = plan});
+    Decoder c2(model, {.attention = plan});
+    std::vector<int> prompt(126, 391);
+    prompt.back() = 0;
+    const int prefix[]{193, 428, 405};
+    const Request r{clip.encoder, prompt, 8, 8};
+    Trace reference, actual;
+    const auto expected = eager.generate(r, &reference, prefix);
+    const auto result = c2.generate(r, &actual, prefix);
+    matching(expected, result);
+    require(result.replays[1] > 0 && reference.logits.size() == actual.logits.size() &&
+            std::memcmp(reference.logits.data(), actual.logits.data(),
+                        actual.logits.size() * sizeof(ops::BF)) == 0, "split attention changed on replay");
 }
 
 double elapsed(Clock::time_point start) {
@@ -274,7 +310,10 @@ int main(int argc, char** argv) try {
     if (action == "--startup") preparation(model);
     else if (action == "--bench" || action == "--replay") benchmark(model, argv[3], action == "--replay");
     else if (action == "--verify-replay") check_replay(model, argv[3]);
-    else verify(model, argv[3]);
+    else {
+        verify(model, argv[3]);
+        verify_attention(model, argv[3]);
+    }
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

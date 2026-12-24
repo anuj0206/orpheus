@@ -99,17 +99,35 @@ void validate(const Request& r, std::span<const int> forced) {
 }
 } // namespace
 
+std::size_t AttentionPlan::scratch_floats() const {
+    if (!cross.valid()) throw std::invalid_argument("invalid cross-attention plan");
+    auto size = cross.scratch_floats();
+    for (auto config : self) {
+        if (!config.valid()) throw std::invalid_argument("invalid self-attention plan");
+        size = std::max(size, config.scratch_floats());
+    }
+    return size;
+}
+
 struct Decoder::Impl {
     static constexpr std::size_t cache_elements = 2 * (capacity + audio) * hidden;
     static constexpr std::size_t scratch_bytes = Linear::workspace_bytes +
         2 * plane * sizeof(float) + (6 * plane + 4 * hidden * hidden + vocabulary) * sizeof(BF);
+    static std::size_t arena_bytes(const AttentionPlan& plan) {
+        const auto count = plan.scratch_floats();
+        if (!count) return scratch_bytes;
+        // The final BF16 logits have an odd width. Align the following FP32 plane.
+        constexpr auto aligned = (scratch_bytes + alignof(float) - 1) & ~(alignof(float) - 1);
+        return aligned + count * sizeof(float);
+    }
+
     std::shared_ptr<const Model> model;
     Stream stream;
     Event begin, prefilled, end;
     DeviceBuffer<State> state{1};
     DeviceBuffer<int> ids{capacity}, forced_ids{capacity};
     DeviceBuffer<BF> cache{layers * cache_elements};
-    ScratchArena arena{scratch_bytes};
+    ScratchArena arena;
     Linear linear{stream, arena.reserve<std::byte>(Linear::workspace_bytes, 256)};
     std::span<float> residuals = arena.reserve<float>(plane, 256);
     std::span<float> normalized = arena.reserve<float>(plane, 256);
@@ -117,6 +135,7 @@ struct Decoder::Impl {
     std::span<BF> a = arena.reserve<BF>(plane, 256);
     std::span<BF> b = arena.reserve<BF>(plane, 256);
     std::span<BF> unpacked = arena.reserve<BF>(4 * hidden * hidden, 256);
+    std::span<float> attention_scratch;
     Matrix<BF> logits{arena.reserve<BF>(vocabulary, 256), {1, vocabulary}};
     TensorView<const float, vocabulary, hidden> table =
         model->tensor<float, vocabulary, hidden>("decoder.token_embedding.weight");
@@ -133,7 +152,9 @@ struct Decoder::Impl {
     std::array<Graph, graph_capacities.size()> graphs, groups;
 
     Impl(std::shared_ptr<const Model> owner, DecoderOptions config)
-        : model(std::move(owner)), options(config) {
+        : model(std::move(owner)), arena(arena_bytes(config.attention)), options(config) {
+        if (const auto count = options.attention.scratch_floats())
+            attention_scratch = arena.reserve<float>(count);
         if (options.replay != GraphReplay::single && options.preparation != GraphPreparation::full)
             throw std::invalid_argument("grouped replay trials require full preparation");
         if (options.replay == GraphReplay::bounded) iterations.emplace(1);
@@ -179,7 +200,8 @@ struct Decoder::Impl {
         }
     }
 
-    void block(const Block& layer, Matrix<float> x, const int* position, std::size_t attention_capacity) {
+    void block(const Block& layer, Matrix<float> x, const int* position, std::size_t attention_capacity,
+               AttentionConfig self) {
         const auto n = x.extent(0);
         Matrix<float> z(normalized, {n, hidden});
         Matrix<BF> temp(a, {n, hidden}), attended(b, {n, hidden});
@@ -190,7 +212,8 @@ struct Decoder::Impl {
         auto k = layer.self_k.slice<1>(0, length), v = layer.self_v.slice<1>(0, length);
         write_kv(qkv.slice<1>(hidden, hidden), qkv.slice<1>(2 * hidden, hidden),
                  k, v, stream, position);
-        attention(Attention::causal, qkv.slice<1>(0, hidden), k, v, attended, stream, position);
+        attention(Attention::causal, qkv.slice<1>(0, hidden), k, v, attended, stream, position,
+                  self, attention_scratch);
         linear.project(layer.out, attended, temp);
         residual(x, temp, x, stream);
 
@@ -198,7 +221,8 @@ struct Decoder::Impl {
         Matrix<BF> query(wide, {n, hidden});
         to_bf16(z, temp, stream);
         linear.project(layer.query, temp, query);
-        attention(Attention::cross, query, layer.cross_k, layer.cross_v, attended, stream);
+        attention(Attention::cross, query, layer.cross_k, layer.cross_v, attended, stream, nullptr,
+                  position ? options.attention.cross : AttentionConfig{}, attention_scratch);
         linear.project(layer.cross_out, attended, temp);
         residual(x, temp, x, stream);
 
@@ -211,14 +235,22 @@ struct Decoder::Impl {
     }
 
     void step(std::size_t prompt, int scheduled, Trace* trace, const int* forced,
-              std::size_t attention_capacity = capacity) {
+              std::size_t attention_capacity = 0) {
         const int* position = scheduled ? &state.data()->position : nullptr;
+        // Eager and forced steps select the same plan using the scheduled length.
+        // Keep the historical full cache view for the eager reference.
+        AttentionConfig self{};
+        if (position) {
+            const auto index = bucket(int(attention_capacity ? attention_capacity : prompt + scheduled));
+            self = options.attention.self[index];
+            if (!attention_capacity) attention_capacity = self.threads ? graph_capacities[index] : capacity;
+        }
         const auto n = scheduled ? 1 : prompt;
         Matrix<float> x(residuals, {n, hidden});
         TensorView<const int, std::dynamic_extent> tokens(ids.span(), {scheduled ? capacity : prompt});
         embed(tokens, 0, table, positions, x, stream, position);
         for (std::size_t i = 0; i < layers; ++i) {
-            block(blocks[i], x, position, attention_capacity);
+            block(blocks[i], x, position, attention_capacity, self);
             if (trace && !scheduled)
                 check(cudaMemcpyAsync(trace->blocks.data() + i * x.size(), x.data(),
                                       x.size() * sizeof(float), cudaMemcpyDeviceToHost, stream.get()));

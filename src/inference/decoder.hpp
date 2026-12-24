@@ -15,10 +15,16 @@ enum class GraphLayout { bucketed, single };
 enum class GraphPreparation { automatic, full, lazy, disabled };
 // Opt-in four-step trials use the single-step graphs for tails and boundaries.
 enum class GraphReplay { single, unrolled, bounded };
+struct AttentionPlan {
+    ops::AttentionConfig cross{};
+    std::array<ops::AttentionConfig, graph_capacities.size()> self{};
+    std::size_t scratch_floats() const;
+};
 struct DecoderOptions {
     GraphLayout layout = GraphLayout::bucketed;
     GraphPreparation preparation = GraphPreparation::full;
     GraphReplay replay = GraphReplay::single;
+    AttentionPlan attention{};
 };
 
 // Host status checks only. GPU selection still checks for a stop on every choice.
