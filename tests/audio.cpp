@@ -1,6 +1,6 @@
 #include "check.hpp"
 #include "decoder_fixture.hpp"
-#include "ops/audio.hpp"
+#include "ops/encoder.hpp"
 #include <iostream>
 #include <set>
 
@@ -9,10 +9,13 @@ using namespace orpheus::ops;
 using namespace orpheus::inference;
 
 int main(int argc, char** argv) try {
-    REQUIRE(argc == 2);
+    REQUIRE(argc == 3);
+    const auto model = Model::load(argv[2]);
+    Encoder encoder(model);
+    DeviceBuffer<float> output(audio_rows * audio_width);
     Stream stream;
     Frontend frontend(stream);
-    ScratchArena scratch(Linear::workspace_bytes + frontend.scratch_bytes());
+    ScratchArena scratch(Linear::workspace_bytes + std::max(frontend.scratch_bytes(), Encoder::scratch_bytes));
     Linear linear(stream, scratch.reserve<std::byte>(Linear::workspace_bytes, 256));
     DeviceBuffer<float> features(feature_count);
     Matrix<float> mel(features.span(), {frames, bands});
@@ -51,12 +54,20 @@ int main(int argc, char** argv) try {
                     else REQUIRE(std::equal(first.begin(), first.end(), x.begin()));
                 }
             } else if (power) passed &= high <= 1e-5 * peak && relative < 1e-5;
-            else passed &= high <= 0.01 * peak && relative < 0.002;
+            else if (key.starts_with("mel_")) passed &= high <= 0.01 * peak && relative < 0.002;
+            else if (key.starts_with("conv") || key == "position")
+                passed &= high <= 0.01 * peak && relative < 0.0005;
+            else if (key == "attention") passed &= high <= 0.032 && relative < 0.002;
+            else if (key == "encoder") passed &= high < 0.11 && rmse < 0.012 && relative < 0.022;
+            else passed &= high < 0.55 && relative < 0.016;
         };
         scratch.rewind();
         scratch.reserve<std::byte>(Linear::workspace_bytes, 256);
         frontend.run(pcm, mel, linear, scratch, compare);
-        REQUIRE(seen.size() == 5);
+        scratch.rewind();
+        scratch.reserve<std::byte>(Linear::workspace_bytes, 256);
+        encoder.run(mel, Matrix<float>(output.span(), {audio_rows, audio_width}), linear, scratch, stream, compare);
+        REQUIRE(seen.size() == 16);
     }
     std::cout << "tables=" << frontend.table_bytes() << " peak=" << scratch.peak_bytes() << '\n';
     REQUIRE(passed);

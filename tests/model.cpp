@@ -11,7 +11,8 @@ int main(int argc, char** argv) try {
     REQUIRE(model.device() == device_profile().ordinal);
     SafeFile input(argv[1]);
     REQUIRE(model.index().bytes == model.payload().size());
-    REQUIRE(input.index().bytes - model.payload().size() == (30 * 768 * 768 + 3419 * 768) * 2);
+    REQUIRE(input.index().bytes - model.payload().size() ==
+            (30 * 768 * 768 + 3419 * 768 + 6 * 12 * 768 * 768 + 3 * (512 + 768) * 768) * 2);
     int converted = 0;
     std::vector<std::byte> expected, result;
     for (const auto& [name, entry] : input.index().tensors) {
@@ -22,7 +23,8 @@ int main(int argc, char** argv) try {
         REQUIRE(gpu.offset % 256 == 0);
         if (gpu.spec.type != entry.spec.type) {
             REQUIRE(entry.spec.type == DType::f32 && gpu.spec.type == DType::bf16);
-            REQUIRE(name.starts_with("decoder."));
+            REQUIRE(name.starts_with("decoder.") || (name.starts_with("encoder.") &&
+                    name.ends_with(".weight") && entry.spec.shape.size() >= 2));
             ++converted;
             for (std::size_t i = 0; i < expected.size(); i += 4) {
                 float x;
@@ -38,7 +40,7 @@ int main(int argc, char** argv) try {
         if (expected != result) throw std::runtime_error("GPU copy mismatch: " + name);
     }
 
-    REQUIRE(converted == 31);
+    REQUIRE(converted == 69);
     const std::string weight = "decoder.blocks.0.attn.combined_qkv.weight";
     const auto position = model.tensor<float, 4096, 768>("decoder.positional_embedding");
     REQUIRE(position.stride(0) == 768);

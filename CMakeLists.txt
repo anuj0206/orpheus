@@ -39,6 +39,8 @@ add_library(orpheus STATIC
     src/model/model.cpp
     src/ops/linear.cpp
     src/ops/audio.cpp
+    src/ops/encoder.cpp
+    src/cuda/kernels/encoder.cu
     src/cuda/kernels/frontend.cu
     src/inference/policy.cpp
     src/inference/decoder.cpp
@@ -110,8 +112,8 @@ if(BUILD_TESTING)
     set(ORPHEUS_AUDIO_FIXTURES "" CACHE PATH "Native audio references from tests/reference/m6_audio.py")
     orpheus_program(test_audio tests/audio.cpp)
     target_include_directories(test_audio PRIVATE benchmarks/native)
-    if(ORPHEUS_AUDIO_FIXTURES)
-        add_test(NAME audio_reference COMMAND test_audio "${ORPHEUS_AUDIO_FIXTURES}")
+    if(ORPHEUS_AUDIO_FIXTURES AND ORPHEUS_INT8_MODEL)
+        add_test(NAME audio_reference COMMAND test_audio "${ORPHEUS_AUDIO_FIXTURES}" "${ORPHEUS_INT8_MODEL}")
         set_tests_properties(audio_reference PROPERTIES LABELS "gpu;reference" RESOURCE_LOCK gpu TIMEOUT 180)
     endif()
     orpheus_program(test_model tests/model.cpp)

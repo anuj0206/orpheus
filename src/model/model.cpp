@@ -29,6 +29,7 @@ Index execution_layout(const Index& input, std::span<std::byte> bytes) {
         auto* src = bytes.data() + tensor.offset;
         auto* dst = bytes.data() + result.bytes;
         if (spec.type == DType::f32 && (name == "decoder.output.weight" ||
+            (name.starts_with("encoder.") && name.ends_with(".weight") && spec.shape.size() >= 2) ||
             (name.starts_with("decoder.blocks.") && name.find("attn.") != std::string::npos &&
              name.ends_with(".weight")))) {
             for (std::size_t i = 0; i < n; i += sizeof(float)) {
