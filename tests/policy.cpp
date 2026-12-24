@@ -30,8 +30,8 @@ int main() try {
     std::vector<int> initial(capacity, -7), actual(capacity);
     std::vector<BF> scores(vocabulary);
     auto run = [&](int prompt, int budget, std::initializer_list<std::pair<int, float>> peaks,
-                   int expected, Stop stop) {
-        std::fill(scores.begin(), scores.end(), BF(-30.f));
+                   int expected, Stop stop, float floor = -30.f) {
+        std::fill(scores.begin(), scores.end(), BF(floor));
         for (auto [i, value] : peaks) scores[i] = value;
         REQUIRE(choose_cpu(scores) == expected);
         auto cpu = start(prompt, budget);
@@ -57,6 +57,10 @@ int main() try {
     run(1, 1, {{389, 10.f}, {390, 10.25f}}, 389, Stop::budget);
     run(1, 1, {{392, 9.9f}, {393, 10.f}, {391, 9.8f}, {394, 9.9f}}, 393, Stop::budget);
     run(1, 1, {{410, 10.f}, {411, 9.9f}, {412, 9.9f}}, 411, Stop::budget);
+    // Equal peaks with a diffuse tail exercise tree order, FMA and both together.
+    run(1, 1, {{404, 0.f}, {405, 0.f}}, 405, Stop::budget, -14.f);
+    run(1, 1, {{409, 0.f}, {410, 0.f}}, 410, Stop::budget, -15.f);
+    run(1, 1, {{1976, 0.f}, {1977, 0.f}}, 1977, Stop::budget, -14.f);
     run(1, 1, {{3418, 10.f}}, 3418, Stop::window);
     run(4, 1, {{2417, 10.f}}, 2417, Stop::budget);
     REQUIRE(run(4, 1, {{2418, 10.f}}, 2418, Stop::window).length == 4);

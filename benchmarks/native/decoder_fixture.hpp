@@ -34,4 +34,28 @@ inline void matching(const Result& a, const Result& b) {
     require(a.tokens == b.tokens && a.steps == b.steps && a.last == b.last &&
             a.complete == b.complete && a.stop == b.stop, "unstable free generation");
 }
+
+// Apply the production selection reduction to isolated rows, including
+// decisions after a hypothetical early stop on the forced reference path.
+inline std::vector<int> choices(const Trace& trace) {
+    const auto count = trace.logits.size() / vocabulary;
+    std::vector<State> host(count, start(1, 1));
+    Stream stream;
+    DeviceBuffer<State> states(count);
+    DeviceBuffer<ops::BF> scores(trace.logits.size());
+    DeviceBuffer<int> ids(2);
+    states.upload(host, stream);
+    scores.upload(trace.logits, stream);
+    for (std::size_t i = 0; i < count; ++i)
+        select(ops::Matrix<const ops::BF>(scores.span().subspan(i * vocabulary), {1, vocabulary}),
+               states.data() + i, ids.data(), stream);
+    states.download(host, stream);
+    stream.synchronize();
+    std::vector<int> result;
+    for (const auto& s : host) {
+        require(s.steps == 1 && s.last >= 0, "invalid GPU selection");
+        result.push_back(s.last);
+    }
+    return result;
+}
 } // namespace orpheus::inference::fixture

@@ -3,7 +3,7 @@
 
 namespace orpheus::inference {
 namespace {
-constexpr int threads = 256;
+constexpr int threads = selection_threads;
 
 __global__ void condition_kernel(cudaGraphConditionalHandle handle, bool initialize,
                                  int* iterations, const State* state, int bucket) {
@@ -71,7 +71,7 @@ __global__ void select_kernel(const ops::BF* scores, State* state, int* ids, con
         if (i != best && i < 392) continue;
         const float p = values[i] / sums[0];
         sum += p;
-        weighted += p * i;
+        weighted = __fmaf_rn(p, float(i), weighted);
     }
     const int choice = __float2int_rn(weighted / (sum + 1e-9f));
     const int token = forced ? forced[state->steps] : choice;

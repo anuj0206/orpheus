@@ -1,4 +1,5 @@
 #include "inference/policy.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace orpheus::inference {
@@ -35,17 +36,22 @@ int choose_cpu(std::span<const ops::BF> scores) {
         if (values[i] > values[best]) best = i;
     }
     const float peak = values[best];
-    float total = 0;
-    for (auto& value : values) {
-        value = std::exp(value - peak);
-        total += value;
-    }
-    float sum = 0, weighted = 0;
+    // Mirror select_kernel's per-thread sums, tree and fused weighted sum.
+    // Reordering either reduction can move a near-half ID across a rounding boundary.
+    float totals[selection_threads]{};
     for (int i = 0; i < vocabulary; ++i) {
-        if (i != best && (i < 392 || std::abs(i - best) > 2)) continue;
-        const float p = values[i] / total;
+        values[i] = std::exp(values[i] - peak);
+        totals[i % selection_threads] += values[i];
+    }
+    for (int d = selection_threads / 2; d; d /= 2)
+        for (int t = 0; t < d; ++t) totals[t] += totals[t + d];
+
+    float sum = 0, weighted = 0;
+    for (int i = std::max(0, best - 2); i <= std::min(vocabulary - 1, best + 2); ++i) {
+        if (i != best && i < 392) continue;
+        const float p = values[i] / totals[0];
         sum += p;
-        weighted += p * i;
+        weighted = std::fma(p, float(i), weighted);
     }
     return int(std::nearbyint(weighted / (sum + 1e-9f)));
 }
