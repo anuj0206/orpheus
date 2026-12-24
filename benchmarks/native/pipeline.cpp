@@ -124,6 +124,34 @@ void window(Decoder& decoder, const Input& in, int repeats, bool trace) {
     }
 }
 
+// Count how much work went past each relevant boundary. Replay separately
+// to keep even the analysis of the timestamps out of the benchmark.
+void audit(Decoder& decoder, const Input& in) {
+    const auto first = run(decoder, in);
+    const auto repeat = run(decoder, in);
+    matching(first.answer, repeat.answer);
+    const auto& result = first.answer;
+    const auto events = parse_events(std::span(result.tokens).first(result.complete));
+    auto counts = [&](int cutoff_ms) {
+        int choices = 0, after = 0, returned = 0, crossed = 0;
+        for (const auto& event : events) {
+            if (event.time_ms >= cutoff_ms) {
+                if (!crossed) crossed = choices + 2; // opener and timestamp
+                ++after;
+            } else if (crossed) ++returned;
+            choices += event.kind == WindowEvent::Kind::note_on ? 3 : 2;
+        }
+        require(choices == result.complete, "inconsistent event lengths");
+        return json{{"events_after", after}, {"returned_before", returned},
+                    {"steps_after_first_crossing", crossed ? result.steps - crossed : 0}};
+    };
+    const int lookahead = std::stoi(in.key.substr(in.key.rfind('-')+1));
+    require(lookahead == 100 || lookahead == 150, "unknown prefix lookahead");
+    std::cout << json{{"case", in.key}, {"steps", result.steps}, {"stop", name(result.stop)},
+                      {"events", events.size()}, {"update_end", counts(10050)},
+                      {"audio_end", counts(10050+lookahead)}}.dump() << std::endl;
+}
+
 // Time the actual session, including host input work. Separate the push callbacks
 // from file read/conversion so the same wall time isn't charged to two stages.
 void file(Decoder& decoder, const Path& input, AudioProfile* markers, const Path& midi) {
@@ -182,7 +210,7 @@ void file(Decoder& decoder, const Path& input, AudioProfile* markers, const Path
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files [args]");
+    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|audit [args]");
     const std::string policy(argv[2]), action(argv[3]);
     require(policy == "full" || policy == "lazy" || policy == "eager", "bad graph policy");
     const auto start = Clock::now();
@@ -219,6 +247,9 @@ int main(int argc, char** argv) try {
             row["case"] = key;
             std::cout << row.dump() << std::endl;
         }
+    } else if (action == "audit") {
+        require(argc >= 5, "supply prefix cases");
+        for (int i = 4; i < argc; ++i) audit(decoder, prefix(argv[i], capacity));
     } else if (action == "files") {
         require(argc >= 5, "supply files");
         AudioProfile markers;
