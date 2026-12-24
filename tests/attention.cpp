@@ -2,6 +2,7 @@
 #include "ops/decoder.hpp"
 
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <random>
 
@@ -16,9 +17,9 @@ constexpr int positions[] = {1, 2, 7, 8, 9, 31, 32, 33, 63, 64, 65, 127, 128, 12
 
 constexpr AttentionConfig variants[]{
     {128, 1}, {128, 2}, {128, 4}, {128, 8}, {128, 16},
-    {256, 1}, {256, 2}, {256, 4}, {256, 8}, {256, 16}
+    {256, 1}, {256, 2}, {256, 4}, {256, 8}, {256, 16}, AttentionConfig::ordered()
 };
-constexpr auto scratch_size = AttentionConfig{256, 16}.scratch_floats();
+constexpr auto scratch_size = AttentionConfig::ordered().scratch_floats();
 
 struct Reference {
     // Independent source layout. Compute from the original packed rows, never
@@ -82,6 +83,12 @@ void replay(const char* path) {
         return data;
     };
     int checked = 0;
+    constexpr AttentionConfig controls[]{
+        AttentionConfig::ordered(), AttentionConfig::ordered(AttentionMath::paired_dot),
+        AttentionConfig::ordered(AttentionMath::warp_mass), AttentionConfig::ordered(AttentionMath::eight_stripes),
+        {256, 8}
+    };
+    int different[std::size(controls)]{};
     for (const auto& [name, item] : file.index().tensors) {
         if (!name.ends_with(".q")) continue;
         const auto base = name.substr(0, name.size() - 1);
@@ -121,10 +128,21 @@ void replay(const char* path) {
                 std::cout << base << " n=" << n << " changed=" << changed << " max_abs=" << peak << '\n';
         };
         verify({});
+        const auto original = actual;
         for (auto config : variants) verify(config);
+        for (int j = 0; j < std::size(controls); ++j) {
+            verify(controls[j]);
+            for (int i = 0; i < channels; ++i)
+                different[j] += std::memcmp(&original[i], &actual[i], sizeof(BF)) != 0;
+        }
         ++checked;
     }
     REQUIRE(checked == 4 * 6 * 2);
+    std::cout << "Differences vs native reference in " << checked * channels
+              << " values (ordered, paired-dot, warp-mass, eight-stripes, split)";
+    for (int n : different) std::cout << " " << n;
+    std::cout << '\n';
+    REQUIRE(different[0] == 0);
 }
 } // namespace
 
@@ -180,6 +198,8 @@ int main(int argc, char** argv) try {
                       index.data(), config, scratch.span());
         read(count);
         ref.verify(last, n, result.data(), count);
+        REQUIRE(std::memcmp(result.data(), result.data() + (count - 1) * channels,
+                            channels * sizeof(BF)) == 0);
         for (int i = 0; i < channels; ++i) REQUIRE(float(result[i]) == float(result[i + channels]));
         filled = n;
     }
@@ -231,6 +251,10 @@ int main(int argc, char** argv) try {
                   nullptr, variants[i], scratch.span());
     read(std::size(variants));
     ref.verify(0, 1500, result.data(), std::size(variants));
+    const auto ordered = result.data() + (std::size(variants) - 1) * channels;
+    attention(Attention::cross, query, cross_k, cross_v, dest, stream);
+    read(1);
+    REQUIRE(std::memcmp(result.data(), ordered, channels * sizeof(BF)) == 0);
     // A misaligned query must fall back without violating the paired-load contract.
     DeviceBuffer<BF> shifted(channels + 1);
     shifted.upload(std::span(input).first(channels), stream, 1);
@@ -240,7 +264,11 @@ int main(int argc, char** argv) try {
     ref.verify(0, 1500, result.data());
     expect_error<std::invalid_argument>([&] {
         attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, {256, 16},
-                  scratch.span().first(scratch_size - 1));
+                  scratch.span().first(AttentionConfig{256,16}.scratch_floats() - 1));
+    });
+    expect_error<std::invalid_argument>([&] {
+        attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, AttentionConfig::ordered(),
+                  scratch.span().first(12 * 1500 - 1));
     });
     expect_error<std::invalid_argument>([&] {
         attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, {128, 3}, scratch.span());

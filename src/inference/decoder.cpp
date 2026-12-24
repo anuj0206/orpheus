@@ -101,10 +101,10 @@ void validate(const Request& r, std::span<const int> forced) {
 
 std::size_t AttentionPlan::scratch_floats() const {
     if (!cross.valid()) throw std::invalid_argument("invalid cross-attention plan");
-    auto size = cross.scratch_floats();
-    for (auto config : self) {
-        if (!config.valid()) throw std::invalid_argument("invalid self-attention plan");
-        size = std::max(size, config.scratch_floats());
+    auto size = cross.scratch_floats(audio);
+    for (std::size_t i = 0; i < self.size(); ++i) {
+        if (!self[i].valid()) throw std::invalid_argument("invalid self-attention plan");
+        size = std::max(size, self[i].scratch_floats(graph_capacities[i]));
     }
     return size;
 }

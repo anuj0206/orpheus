@@ -117,6 +117,103 @@ __device__ float warp_sum(float x) {
     return x;
 }
 
+__device__ int visible(int capacity, const int* position) {
+    if (!position) return capacity;
+    const int pos = *position;
+    return pos >= 0 && pos < capacity ? pos + 1 : 0;
+}
+
+// Split independent dot products only. Each output slot has exactly one
+// writer. Preserve the reference lane pairing unless running the dot probe.
+template<bool paired>
+__global__ void score_kernel(const BF* q, const BF* keys, int kh, int capacity,
+                             const int* position, float* scores) {
+    const int n = visible(capacity, position);
+    if (!n) return;
+    const int head = blockIdx.y, lane = threadIdx.x % 32;
+    const int a = paired ? 2 * lane : lane, b = a + (paired ? 1 : 32);
+    q += head * width;
+    keys += head * kh;
+    scores += head * capacity;
+    const float x = float(q[a]), y = float(q[b]);
+    const int first = (blockIdx.x * threads + threadIdx.x) / 32;
+    const int stride = gridDim.x * (threads / 32);
+    #pragma unroll 4
+    for (int i = first; i < n; i += stride) {
+        const BF* k = keys + i * width;
+        const float dot = warp_sum(x * float(k[a]) + y * float(k[b]));
+        if (!lane) scores[i] = dot * 0.125f;
+    }
+}
+
+template<AttentionMath mode>
+__global__ void finish_kernel(const float* input, const BF* values, int vh, BF* out,
+                              int capacity, const int* position) {
+    extern __shared__ float scores[];
+    __shared__ float partial[threads];
+    const int t = threadIdx.x, head = blockIdx.x, n = visible(capacity, position);
+    out += head * width;
+    if (!n) {
+        if (t < width) out[t] = 0.f;
+        return;
+    }
+    input += head * capacity;
+    values += head * vh;
+    float peak = -CUDART_INF_F;
+    for (int i = t; i < n; i += threads) {
+        scores[i] = input[i];
+        peak = fmaxf(peak, scores[i]);
+    }
+    peak = reduce<true>(peak, partial);
+    float total = 0.f;
+    for (int i = t; i < n; i += threads) {
+        const float w = expf(scores[i] - peak);
+        scores[i] = w;
+        total += w;
+    }
+    if constexpr (mode == AttentionMath::warp_mass) {
+        total = warp_sum(total);
+        if (t % 32 == 0) partial[t / 32] = total;
+        __syncthreads();
+        total = partial[0];
+        for (int i = 1; i < threads / 32; ++i) total += partial[i];
+        __syncthreads();
+    } else {
+        total = reduce<false>(total, partial);
+    }
+
+    // Four serial FP32 chains per channel, joined in the original order.
+    // Unroll to expose independent loads without regrouping the additions.
+    constexpr int columns = mode == AttentionMath::eight_stripes ? 32 : width;
+    #pragma unroll
+    for (int offset = 0; offset < width; offset += columns) {
+        float sum = 0.f;
+        const int dim = offset + t % columns;
+        #pragma unroll 8
+        for (int i = t / columns; i < n; i += threads / columns)
+            sum += scores[i] * float(values[i * width + dim]);
+        partial[t] = sum;
+        __syncthreads();
+        if (t < columns) {
+            for (int i = columns; i < threads; i += columns) sum += partial[t + i];
+            out[dim] = __float2bfloat16_rn(sum / total);
+        }
+        if constexpr (columns != width) __syncthreads();
+    }
+}
+
+template<AttentionMath mode>
+void ordered_attention(Matrix<const BF> q, Cache<const BF> k, Cache<const BF> v, Matrix<BF> out,
+                       const Stream& stream, const int* position, float* scores) {
+    const int n = int(k.extent(1));
+    score_kernel<mode == AttentionMath::paired_dot><<<dim3(8, heads), threads, 0, stream.get()>>>(
+        q.data(), k.data(), int(k.stride(0)), n, position, scores);
+    check(cudaGetLastError());
+    finish_kernel<mode><<<heads, threads, n * sizeof(float), stream.get()>>>(
+        scores, v.data(), int(v.stride(0)), out.data(), n, position);
+    check(cudaGetLastError());
+}
+
 // Scratch planes are [head, split, 64] weighted sums, then peak and mass
 // for each chunk. Idle chunks have zero mass and cannot affect the merge.
 template<int block, bool split>
@@ -265,8 +362,16 @@ void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<c
                     count == values.extent(1) && (!causal || q.extent(0) <= count) &&
                     out.extent(0) == q.extent(0) && out.extent(1) == heads * width,
                     "invalid attention lengths or output shape");
-    detail::require(config.valid() && scratch.size() >= config.scratch_floats(),
+    detail::require(config.valid() && scratch.size() >= config.scratch_floats(count),
                     "invalid attention launch or insufficient split storage");
+    if (config.math != AttentionMath::regular && q.extent(0) == 1) {
+        using M = AttentionMath;
+        auto launch = config.math == M::paired_dot ? ordered_attention<M::paired_dot> :
+                      config.math == M::warp_mass ? ordered_attention<M::warp_mass> :
+                      config.math == M::eight_stripes ? ordered_attention<M::eight_stripes> :
+                      ordered_attention<M::ordered>;
+        return launch(q, keys, values, out, stream, position, scratch.data());
+    }
     auto paired = [](const BF* x) { return std::uintptr_t(x) % alignof(__nv_bfloat162) == 0; };
     if (config.threads && q.extent(0) == 1 && paired(q.data()) && paired(keys.data()) &&
         paired(values.data()) && keys.stride(0) % 2 == 0 && values.stride(0) % 2 == 0) {

@@ -49,16 +49,28 @@ void write_kv(Matrix<const BF> k, Matrix<const BF> v, Cache<BF> keys, Cache<BF> 
               const Stream& stream, const int* device_position = nullptr);
 enum class Attention { causal, cross };
 
+// Ordered writes scores in parallel and preserves the reference reduction order.
+// The last three modes each change one operation in Ordered for diagnosis.
+enum class AttentionMath { regular, ordered, paired_dot, warp_mass, eight_stripes };
+
 // Zero threads selects the original general-purpose implementation.
 struct AttentionConfig {
     int threads = 0;
     int splits = 1;
+    AttentionMath math = AttentionMath::regular;
+    static constexpr AttentionConfig ordered(AttentionMath mode = AttentionMath::ordered) {
+        return {256, 8, mode};
+    }
     constexpr bool valid() const {
+        if (math != AttentionMath::regular)
+            return threads == 256 && splits == 8 && math >= AttentionMath::ordered &&
+                   math <= AttentionMath::eight_stripes;
         if (!threads) return splits == 1;
         return (threads == 128 || threads == 256) &&
                (splits == 1 || splits == 2 || splits == 4 || splits == 8 || splits == 16);
     }
-    constexpr std::size_t scratch_floats() const {
+    constexpr std::size_t scratch_floats(std::size_t positions = 4096) const {
+        if (math != AttentionMath::regular) return 12 * positions;
         return splits > 1 ? 12 * 66 * std::size_t(splits) : 0;
     }
 };

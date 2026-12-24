@@ -14,11 +14,16 @@ inline AttentionPlan parse_plan(std::string_view spec) {
         spec = end == spec.npos ? std::string_view{} : spec.substr(end + 1);
         if (end != spec.npos && spec.empty()) throw std::invalid_argument("empty attention setting");
         if (part == "ref") return {};
+        using Math = ops::AttentionMath;
+        if (part == "ordered") return ops::AttentionConfig::ordered();
+        if (part == "paired-dot") return ops::AttentionConfig::ordered(Math::paired_dot);
+        if (part == "warp-mass") return ops::AttentionConfig::ordered(Math::warp_mass);
+        if (part == "eight-stripes") return ops::AttentionConfig::ordered(Math::eight_stripes);
         for (int threads : {128, 256})
             for (int splits : {1, 2, 4, 8, 16})
                 if (part == std::to_string(threads) + "x" + std::to_string(splits))
                     return {threads, splits};
-        throw std::invalid_argument("expected ref or THREADSxSPLITS for each attention setting");
+        throw std::invalid_argument("expected ref, ordered, diagnostic mode or THREADSxSPLITS");
     };
     AttentionPlan plan;
     plan.cross = next();
