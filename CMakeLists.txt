@@ -52,6 +52,9 @@ add_library(orpheus STATIC
     src/inference/policy.cpp
     src/inference/decoder.cpp
     src/inference/window.cpp
+    src/session/session.cpp
+    src/session/timeline.cpp
+    src/session/midi.cpp
     src/audio/input.cpp
     src/audio/miniaudio.cpp
     src/audio/wav.cpp
@@ -71,6 +74,9 @@ endfunction()
 
 add_executable(orpheus-window tools/window.cpp)
 target_link_libraries(orpheus-window PRIVATE orpheus nlohmann_json::nlohmann_json)
+add_executable(orpheus-cli tools/transcribe.cpp)
+set_target_properties(orpheus-cli PROPERTIES OUTPUT_NAME orpheus)
+target_link_libraries(orpheus-cli PRIVATE orpheus nlohmann_json::nlohmann_json)
 
 if(BUILD_TESTING OR ORPHEUS_BUILD_BENCHMARKS)
     orpheus_program(orpheus-encoder-review benchmarks/native/encoder_review.cpp)
@@ -119,6 +125,9 @@ if(BUILD_TESTING)
     orpheus_test(attention tests/attention.cpp gpu)
     orpheus_test(policy tests/policy.cpp gpu)
     orpheus_program(test_input tests/input.cpp)
+    orpheus_program(test_session tests/session.cpp)
+    add_test(NAME session COMMAND test_session)
+    set_tests_properties(session PROPERTIES LABELS cpu)
     add_test(NAME audio_input COMMAND test_input)
     set_tests_properties(audio_input PROPERTIES LABELS cpu)
     target_link_libraries(test_ops PRIVATE orpheus-op-checks)
@@ -183,6 +192,8 @@ if(BUILD_TESTING)
 endif()
 
 if(ORPHEUS_BUILD_BENCHMARKS)
+    orpheus_program(orpheus-files benchmarks/native/files.cpp)
+    target_link_libraries(orpheus-files PRIVATE nlohmann_json::nlohmann_json)
     orpheus_program(orpheus-recovery benchmarks/native/recovery.cpp)
     target_link_libraries(orpheus-recovery PRIVATE nlohmann_json::nlohmann_json)
     orpheus_program(orpheus-bench benchmarks/native/main.cpp)
