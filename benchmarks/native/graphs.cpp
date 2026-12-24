@@ -28,7 +28,7 @@ struct Window {
 
 struct Decoders {
     Decoder eager, single, bucketed;
-    explicit Decoders(const std::shared_ptr<const Model>& model, AttentionPlan plan = {})
+    explicit Decoders(const std::shared_ptr<const Model>& model, std::optional<AttentionPlan> plan = {})
         : eager(model, {.preparation = GraphPreparation::disabled, .attention = plan}),
           single(model, {.layout = GraphLayout::single, .attention = plan}),
           bucketed(model, {.attention = plan}) {}
@@ -119,6 +119,29 @@ void verify_attention(const std::shared_ptr<const Model>& model, const std::file
     const std::string mode = precision_name(model->precision());
     const Window clip(dir, mode, "short-0");
     AttentionPlan plan;
+    {
+        // Compare both sides of a graph transition, including the first
+        // decode after a reference prefill and the single-query prompt.
+        auto ordered = ops::AttentionConfig::ordered();
+        plan.cross = ordered;
+        for (std::size_t i = 1; i < plan.self.size(); ++i) plan.self[i] = ordered;
+        require(plan.scratch_floats() == 12 * capacity, "wrong ordered workspace");
+        Decoder original(model, {.attention = AttentionPlan{}});
+        Decoder optimized(model, {.attention = plan});
+        for (int length : {1, 126, 254, 510, 1022, 2046}) {
+            std::vector<int> prompt(length, 391);
+            prompt.back() = 0;
+            const int prefix[]{193};
+            const Request r{clip.encoder, prompt, 5, 4};
+            Trace base, changed;
+            const auto ref = original.generate(r, &base, prefix);
+            const auto test = optimized.generate(r, &changed, prefix);
+            matching(ref, test);
+            require(ref.replays == test.replays && base.logits.size() == changed.logits.size() &&
+                    std::memcmp(base.logits.data(), changed.logits.data(),
+                                base.logits.size() * sizeof(ops::BF)) == 0, "ordered logits drifted");
+        }
+    }
     plan.cross = {256, 8};
     plan.self.fill({128, 16});
     require(plan.scratch_floats() == 12 * 16 * 66, "wrong split workspace");
@@ -161,7 +184,7 @@ void preparation(const std::shared_ptr<const Model>& model) {
         {.preparation = GraphPreparation::disabled},
         {.layout = GraphLayout::single, .preparation = GraphPreparation::automatic},
         {.preparation = GraphPreparation::automatic},
-        {.preparation = GraphPreparation::full},
+        {.preparation = GraphPreparation::full, .attention = AttentionPlan{}},
         {.preparation = GraphPreparation::lazy}
     };
     constexpr const char* names[] = {"eager", "c1", "c2", "c2-full", "c2-lazy"};
@@ -184,7 +207,7 @@ void preparation(const std::shared_ptr<const Model>& model) {
 }
 
 constexpr std::array<DecoderOptions, 3> variants{{
-    {}, {.replay = GraphReplay::unrolled}, {.replay = GraphReplay::bounded}
+    {.attention = AttentionPlan{}}, {.replay = GraphReplay::unrolled}, {.replay = GraphReplay::bounded}
 }};
 constexpr std::array replay_names{"A", "B", "C"};
 
@@ -193,7 +216,7 @@ int launches(const Result& result) {
 }
 
 void check_replay(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir) {
-    Decoder a(model), b(model, variants[1]), c(model, variants[2]);
+    Decoder a(model, variants[0]), b(model, variants[1]), c(model, variants[2]);
     require(a.prepared_graphs() == 6 && b.prepared_graphs() == 12 && c.prepared_graphs() == 12,
             "missing group graphs");
     const std::string mode = precision_name(model->precision());
@@ -239,7 +262,9 @@ void check_replay(const std::shared_ptr<const Model>& model, const std::filesyst
 void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir, bool replay) {
     const std::string mode = precision_name(model->precision());
     constexpr std::array<DecoderOptions, 3> layouts{{
-        {.preparation = GraphPreparation::disabled}, {.layout = GraphLayout::single}, {}
+        // Keep graph timing comparisons on identical reference attention.
+        {.preparation = GraphPreparation::disabled}, {.layout = GraphLayout::single},
+        {.attention = AttentionPlan{}}
     }};
     const auto names = replay ? replay_names : std::array{"eager", "c1", "c2"};
     const auto& configs = replay ? variants : layouts;

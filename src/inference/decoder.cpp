@@ -3,6 +3,7 @@
 #include "runtime/graph.hpp"
 #include <algorithm>
 #include <optional>
+#include <string_view>
 #include <variant>
 
 namespace orpheus::inference {
@@ -109,6 +110,21 @@ std::size_t AttentionPlan::scratch_floats() const {
     return size;
 }
 
+AttentionPlan DecoderOptions::resolve_attention(const DeviceProfile& device) const {
+    if (attention) return *attention;
+    AttentionPlan plan;
+    // M5.4 validated this GPU and execution mode. Keep the other layouts
+    // and eager profiler controls on the original arithmetic and launches.
+    if (layout == GraphLayout::bucketed && preparation == GraphPreparation::full &&
+        replay == GraphReplay::single && device.compute_capability() == 89 &&
+        std::string_view(device.properties.name) == "NVIDIA GeForce RTX 4050 Laptop GPU") {
+        plan.cross = AttentionConfig::ordered();
+        for (std::size_t i = 0; i < graph_capacities.size(); ++i)
+            if (graph_capacities[i] >= 256) plan.self[i] = AttentionConfig::ordered();
+    }
+    return plan;
+}
+
 struct Decoder::Impl {
     static constexpr std::size_t cache_elements = 2 * (capacity + audio) * hidden;
     static constexpr std::size_t scratch_bytes = Linear::workspace_bytes +
@@ -127,6 +143,7 @@ struct Decoder::Impl {
     DeviceBuffer<State> state{1};
     DeviceBuffer<int> ids{capacity}, forced_ids{capacity};
     DeviceBuffer<BF> cache{layers * cache_elements};
+    const AttentionPlan attention_plan;
     ScratchArena arena;
     Linear linear{stream, arena.reserve<std::byte>(Linear::workspace_bytes, 256)};
     std::span<float> residuals = arena.reserve<float>(plane, 256);
@@ -151,9 +168,10 @@ struct Decoder::Impl {
     std::optional<DeviceBuffer<int>> iterations;
     std::array<Graph, graph_capacities.size()> graphs, groups;
 
-    Impl(std::shared_ptr<const Model> owner, DecoderOptions config)
-        : model(std::move(owner)), arena(arena_bytes(config.attention)), options(config) {
-        if (const auto count = options.attention.scratch_floats())
+    Impl(std::shared_ptr<const Model> owner, DecoderOptions config, const DeviceProfile& device)
+        : model(std::move(owner)), attention_plan(config.resolve_attention(device)),
+          arena(arena_bytes(attention_plan)), options(config) {
+        if (const auto count = attention_plan.scratch_floats())
             attention_scratch = arena.reserve<float>(count);
         if (options.replay != GraphReplay::single && options.preparation != GraphPreparation::full)
             throw std::invalid_argument("grouped replay trials require full preparation");
@@ -222,7 +240,7 @@ struct Decoder::Impl {
         to_bf16(z, temp, stream);
         linear.project(layer.query, temp, query);
         attention(Attention::cross, query, layer.cross_k, layer.cross_v, attended, stream, nullptr,
-                  position ? options.attention.cross : AttentionConfig{}, attention_scratch);
+                  position ? attention_plan.cross : AttentionConfig{}, attention_scratch);
         linear.project(layer.cross_out, attended, temp);
         residual(x, temp, x, stream);
 
@@ -242,7 +260,7 @@ struct Decoder::Impl {
         AttentionConfig self{};
         if (position) {
             const auto index = bucket(int(attention_capacity ? attention_capacity : prompt + scheduled));
-            self = options.attention.self[index];
+            self = attention_plan.self[index];
             if (!attention_capacity) attention_capacity = self.threads ? graph_capacities[index] : capacity;
         }
         const auto n = scheduled ? 1 : prompt;
@@ -435,9 +453,10 @@ struct Decoder::Impl {
 };
 
 Decoder::Decoder(std::shared_ptr<const Model> model, DecoderOptions options) {
-    if (!model || model->device() != device_profile().ordinal)
+    const auto device = device_profile();
+    if (!model || model->device() != device.ordinal)
         throw std::invalid_argument("expected a model on the current GPU");
-    impl_ = std::make_unique<Impl>(std::move(model), options);
+    impl_ = std::make_unique<Impl>(std::move(model), options, device);
 }
 
 Decoder::~Decoder() = default;

@@ -4,6 +4,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <stop_token>
 #include <utility>
@@ -24,7 +25,9 @@ struct DecoderOptions {
     GraphLayout layout = GraphLayout::bucketed;
     GraphPreparation preparation = GraphPreparation::full;
     GraphReplay replay = GraphReplay::single;
-    AttentionPlan attention{};
+    // Omitted selects the measured device default. AttentionPlan{} pins the reference.
+    std::optional<AttentionPlan> attention{};
+    AttentionPlan resolve_attention(const DeviceProfile& device) const;
 };
 
 // Host status checks only. GPU selection still checks for a stop on every choice.

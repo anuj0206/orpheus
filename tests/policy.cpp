@@ -9,6 +9,35 @@ using namespace orpheus::inference;
 using namespace orpheus::ops;
 
 int main() try {
+    DeviceProfile device{};
+    device.properties.major = 8;
+    device.properties.minor = 9;
+    constexpr char laptop[] = "NVIDIA GeForce RTX 4050 Laptop GPU";
+    std::copy_n(laptop, sizeof(laptop), device.properties.name);
+    DecoderOptions config;
+    const auto measured = config.resolve_attention(device);
+    REQUIRE(measured.cross.math == AttentionMath::ordered);
+    REQUIRE(measured.scratch_floats() == 12 * capacity);
+    for (int i = 0; i < graph_capacities.size(); ++i)
+        REQUIRE((measured.self[i].math == AttentionMath::ordered) == (i >= 1));
+    config.attention = AttentionPlan{};
+    REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
+    config.attention.reset();
+    config.layout = GraphLayout::single;
+    REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
+    config.layout = GraphLayout::bucketed;
+    config.replay = GraphReplay::bounded;
+    REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
+    config.replay = GraphReplay::single;
+    config.preparation = GraphPreparation::disabled;
+    REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
+    config.preparation = GraphPreparation::full;
+    device.properties.minor = 6;
+    REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
+    device.properties.minor = 9;
+    device.properties.name[0] = 'X';
+    REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
+
     const Request raw{};
     REQUIRE(raw.poll == 1 && !raw.guard_repetition);
     const auto bulk = Request::bulk({}, {});

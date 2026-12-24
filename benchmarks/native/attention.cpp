@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <iostream>
 #include <random>
 
@@ -17,20 +18,24 @@ using fixture::require;
 
 // Cycle through six different layer caches. Time the whole operation including
 // the second launch. Each graph captures six calls and a sample replays it four times.
-void sweep(bool self) {
+void sweep(bool self, bool ordered = false) {
     constexpr int channels = 768, layers = 6, repeats = 4;
-    constexpr ops::AttentionConfig choices[] = {
+    constexpr ops::AttentionConfig regular[] = {
         {}, {128,1}, {256,1}, {128,2}, {256,2}, {128,4}, {256,4},
         {128,8}, {256,8}, {128,16}, {256,16}
     };
-    constexpr int count = std::size(choices);
+    constexpr ops::AttentionConfig exact[] = {{}, ops::AttentionConfig::ordered()};
+    using Configs = std::span<const ops::AttentionConfig>;
+    const auto choices = ordered ? Configs(exact) : Configs(regular);
+    const int count = int(choices.size()), rounds = ordered ? 12 : count;
     Stream stream;
     Event start, end;
     const int stride = self ? capacity : 1500;
     const int plane = stride * channels;
     DeviceBuffer<BF> q(layers * channels), k(layers * plane), v(layers * plane), y(layers * channels);
     DeviceBuffer<int> pos(1);
-    DeviceBuffer<float> scratch(ops::AttentionConfig{256,16}.scratch_floats());
+    DeviceBuffer<float> scratch(ordered ? exact[1].scratch_floats(stride) :
+                                ops::AttentionConfig{256,16}.scratch_floats());
     std::mt19937 rng(42);
     auto populate = [&](DeviceBuffer<BF>& buffer) {
         std::vector<BF> data(buffer.size());
@@ -49,7 +54,7 @@ void sweep(bool self) {
         const int bucket = self ? *std::lower_bound(graph_capacities.begin(), graph_capacities.end(), n) : n;
         pos.upload({&last, 1}, stream);
         stream.synchronize();
-        Graph graphs[count];
+        Graph graphs[std::size(regular)];
         std::vector<BF> actual(y.size()), reference;
         for (int i = 0; i < count; ++i) {
             graphs[i].capture(stream, [&] {
@@ -68,11 +73,13 @@ void sweep(bool self) {
             y.download(actual, stream);
             stream.synchronize();
             if (!i) reference = actual;
+            if (ordered) require(std::memcmp(reference.data(), actual.data(), y.span().size_bytes()) == 0,
+                                 "ordered sweep changed output");
             for (int j = 0; j < int(actual.size()); ++j)
                 require(std::abs(float(actual[j]) - float(reference[j])) <=
                         1e-4f + 0.008f * std::abs(float(reference[j])), "bad sweep output");
         }
-        for (int round = -1; round < count; ++round) {
+        for (int round = -1; round < rounds; ++round) {
             for (int j = 0; j < count; ++j) {
                 const int i = (j + round + 1) % count;
                 start.record(stream);
@@ -82,35 +89,13 @@ void sweep(bool self) {
                 if (round >= 0)
                     std::cout << json{{"case", self ? "self" : "cross"}, {"length", n}, {"bucket", bucket},
                         {"threads", choices[i].threads}, {"splits", choices[i].splits}, {"round", round},
-                        {"us", us}}.dump() << '\n';
+                        {"ordered", choices[i].math == ops::AttentionMath::ordered}, {"us", us}}.dump() << '\n';
             }
         }
     }
 }
 
-// Apply the production selection reduction to isolated rows, including
-// decisions after a hypothetical early stop on the forced reference path.
-std::vector<int> choices(const Trace& trace) {
-    const auto count = trace.logits.size() / vocabulary;
-    std::vector<State> host(count, start(1, 1));
-    Stream stream;
-    DeviceBuffer<State> states(count);
-    DeviceBuffer<BF> scores(trace.logits.size());
-    DeviceBuffer<int> ids(2);
-    states.upload(host, stream);
-    scores.upload(trace.logits, stream);
-    for (std::size_t i = 0; i < count; ++i)
-        select(ops::Matrix<const BF>(scores.span().subspan(i * vocabulary), {1, vocabulary}),
-               states.data() + i, ids.data(), stream);
-    states.download(host, stream);
-    stream.synchronize();
-    std::vector<int> result;
-    for (const auto& s : host) {
-        require(s.steps == 1 && s.last >= 0, "invalid GPU selection");
-        result.push_back(s.last);
-    }
-    return result;
-}
+using fixture::choices;
 
 int top_id(std::span<const BF> row) {
     int best = 0;
@@ -126,7 +111,8 @@ int top_id(std::span<const BF> row) {
 // may otherwise look like many independent token-policy disagreements.
 void audit(int argc, char** argv) {
     const auto model = std::make_shared<Model>(Model::load(argv[2]));
-    Decoder reference(model), candidate(model, {.attention = fixture::parse_plan(argv[3])});
+    Decoder reference(model, {.attention = AttentionPlan{}});
+    Decoder candidate(model, {.attention = fixture::parse_plan(argv[3])});
     for (int j = 4; j < argc; ++j) {
         SafeFile file(argv[j]);
         const auto encoder = fixture::read<float>(file, "encoder", {1500, 768});
@@ -235,9 +221,13 @@ void windows(int argc, char** argv) {
 int main(int argc, char** argv) try {
     const std::string_view command = argc > 1 ? argv[1] : "";
     if (argc == 2 && (command == "--self" || command == "--cross")) sweep(command == "--self");
+    else if (command == "--ordered" && argc == 2) {
+        sweep(false, true);
+        sweep(true, true);
+    }
     else if (command == "--windows" && argc >= 7) windows(argc, argv);
     else if (command == "--audit" && argc >= 5) audit(argc, argv);
-    else throw std::invalid_argument("expected --cross, --self, --audit MODEL PLAN WINDOW ... "
+    else throw std::invalid_argument("expected --cross, --self, --ordered, --audit MODEL PLAN WINDOW ... "
                                      "or --windows MODEL DIR ROUNDS ref PLAN ...");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
