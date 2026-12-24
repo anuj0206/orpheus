@@ -1,10 +1,27 @@
 # Orpheus
 
-Orpheus transcribes piano recordings to MIDI with a native C++20/CUDA implementation of Aria-AMT. It runs offline on Windows with an NVIDIA GPU. Live microphone transcription is planned.
+Orpheus transcribes piano performances with a native C++20/CUDA implementation of Aria-AMT on Windows. It supports live microphone previews, paced file replay and offline MIDI export.
+
+Follow the [native build](docs/development.md) and [model preparation](docs/model-format.md) instructions once. Run these commands from PowerShell in the repository root.
+
+## Play live
+
+~~~powershell
+.\orpheus.cmd live --list-devices
+.\orpheus.cmd live
+~~~
+
+Start playing when the dashboard appears. Press **Q**, **Enter** or **Ctrl+C** to stop. The default preview saves nothing. To export MIDI, choose an output name before starting. Orpheus runs a second, offline pass after you stop.
+
+~~~powershell
+.\orpheus.cmd live -o "take.mid"
+.\orpheus.cmd live --replay "practice.wav" --events
+.\orpheus.cmd live --help
+~~~
+
+Use `--device N` to select a microphone and `--save-wav take.wav` to keep the audio. See the [live CLI guide](docs/live.md) for controls, timing, output behavior and limitations.
 
 ## Transcribe a recording
-
-Follow the [native build](docs/development.md) and [model preparation](docs/model-format.md) instructions once. From a PowerShell prompt in the repository root, run
 
 ~~~powershell
 .\orpheus.cmd transcribe "performance.wav" -o "performance.mid" --json "performance.json"

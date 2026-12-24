@@ -198,6 +198,10 @@ Use compensated Tensor Core attention for both operations in live replay on this
 
 **M8.2 · Provisional updates.** Use [strategy A](benchmarks/native/m82.md) in the live replay path. Give the encoder the entire lookahead. Stop at the first four-choice poll with a complete event at or beyond the requested end. Filter to the current interval before appending history. The internal preview limit is opt-in. A budget stop is partial, so never use it to finalize an offline window. This rule matched the distinct events in every tested interval on fixed histories. Fewer duplicate starts changed some subsequent predictions on independent histories.
 
+**M9 ? Live CLI.** The [microphone and file replay paths](docs/live.md) share the same preview session. Use miniaudio device I/O and keep allocation, sinc resampling, GPU work and console output out of the capture callback. A bounded queue supplies contiguous mono frames to the inference worker. Advance the clock by consumed samples. Coalesce late microphone updates and fail explicitly on overflow. Start with ten seconds of artificial left context. Rebuild the prompt from the last ten seconds and held state, retiring older events as the window shifts.
+
+Keep preview-only storage bounded. Retain audio in memory for explicit WAV or MIDI output. When MIDI is requested, release preview resources before running the ordinary offline session. Retry unresolved gaps once with centered windows. Never convert a partial live preview directly to final MIDI.
+
 ## Decisions deferred until measurement
 
 The [M8.2 paced replay](benchmarks/native/m82.md#paced-replay-and-accuracy) measured 100 and 150 ms lookahead in three-second sequences. Test longer sessions, rolling window shifts and delayed corrections to note endings and pedal before choosing a commitment policy. B preserved more distinct events with earlier timestamps than A and merits testing on the revision path. Prompt self-attention is a candidate for improving latency with long histories.
@@ -211,5 +215,4 @@ The [M8.2 paced replay](benchmarks/native/m82.md#paced-replay-and-accuracy) meas
 - Which C2 bucket sizes to retain after attention specialization.
 - Whether to offer adaptive polling (Q5 option D). Compare fixed presets (C) with intervals adjusted to a target time between checks using measured decoder speed. Hold audio, model, graph configuration and token policy fixed. Verify equivalent output, then compare throughput, p95 and worst time between checks, cancellation delay and work queued past a stop across context lengths and GPUs.
 - Startup amortization in complete file and live sessions. In [M8.0](benchmarks/native/m8.md#startup-and-cuda-graphs), Full and eager first-result times overlapped. Full recovered its preparation cost by the second control window in all three runs.
-- Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
 - Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.
