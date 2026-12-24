@@ -196,7 +196,7 @@ The [M8.0 integrated profile](benchmarks/native/m8.md) establishes the baseline 
 
 - **M7 audio resampling.** Use [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) by default. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
 
-- **M6 Q4 and Q5. Optimize the encoder later.** Keep the cuBLAS convolution and existing multi-query noncausal attention baselines for M6. After measuring the integrated path, revisit [both kernels independently](docs/m6.md#deferred-kernel-optimization), including layout costs and full-window correctness.
+- **M6 Q4 and Q5.** Keep cuBLAS convolution, which took under 1 ms in the update control. [M8.1](benchmarks/native/m81.md) tested shared K/V tiles on regular CUDA cores and Tensor Cores for encoder and prompt cross-attention. Only the ordered version reproduced all tested native outputs. Keep the other variants experimental and retain the original default pending review.
 
 - **INT8 GEMV optimization deferred after [M5.5](benchmarks/native/m55-gemv.md).** Keep the current one-warp-per-row kernel for QKV and both MLP projections. Revisit when profiling the full audio pipeline shows how much these calls contribute to latency. Compare shared improvements such as prefetching and shape specialization against the saved baseline, and check exact native tokens before adoption.
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
