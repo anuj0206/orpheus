@@ -192,6 +192,8 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 ## Decisions deferred until measurement
 
+- **M7 audio resampling.** Evaluate [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) for input quality. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
+
 - **M6 Q4 and Q5. Optimize the encoder later.** Keep the cuBLAS convolution and existing multi-query noncausal attention baselines for M6. After measuring the integrated path, revisit [both kernels independently](docs/m6.md#deferred-kernel-optimization), including layout costs and full-window correctness.
 
 - **INT8 GEMV optimization deferred after [M5.5](benchmarks/native/m55-gemv.md).** Keep the current one-warp-per-row kernel for QKV and both MLP projections. Revisit when profiling the full audio pipeline shows how much these calls contribute to latency. Compare shared improvements such as prefetching and shape specialization against the saved baseline, and check exact native tokens before adoption.
