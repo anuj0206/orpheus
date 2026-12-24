@@ -13,6 +13,10 @@ Follow the [native build](docs/development.md) and [model preparation](docs/mode
 
 Use WAV, FLAC or MP3 at 16–96 kHz, mono or stereo. The launcher uses the Release executable and the local prepared INT8 weights. Use `--model` for a different prepared file. JSON is optional. MIDI retains the predicted sustained note endings. Pedal changes are in JSON. See the [file and session APIs](docs/m7.md) and [M7 results](benchmarks/native/m7-files.md).
 
+## Performance
+
+The [M8.0 pipeline profile](benchmarks/native/m8.md) measured 21.93× real time on 12 recordings with a resident INT8 model on an RTX 4050 Laptop GPU. An isolated 50 ms update took 139 ms at the median before adding audio lookahead or queueing. Encoder attention and prompt processing account for most of the cost of a short update.
+
 ## Earlier milestones
 
 M4 [runs the decoder](docs/decoder.md) on saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. The [experimental M6 window API and CLI](docs/m6.md) transcribe up to 30 seconds of 16 kHz mono PCM or WAV into timed events. See the [M6 validation](benchmarks/native/m6.md) and [final numerical review](benchmarks/native/m6-closeout.md) for the remaining token and pedal differences.

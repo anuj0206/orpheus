@@ -192,6 +192,8 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 ## Decisions deferred until measurement
 
+The [M8.0 integrated profile](benchmarks/native/m8.md) establishes the baseline before paced replay. Encoder attention alone took 81–83 ms in three traces. Prompt cross-attention used the same multi-row kernel and added 28 ms in the 475-token update. Generation also continued past the available audio in 15 of 24 cases. Evaluate kernel changes separately from a live stopping rule so that each can be checked against its own reference. No optimization or live policy has been selected from these measurements.
+
 - **M7 audio resampling.** Use [CPU sinc resampling](docs/m7.md#resampling-quality-and-future-optimization) by default. Revisit a CUDA implementation if profiling shows a meaningful cost in the file or live pipeline.
 
 - **M6 Q4 and Q5. Optimize the encoder later.** Keep the cuBLAS convolution and existing multi-query noncausal attention baselines for M6. After measuring the integrated path, revisit [both kernels independently](docs/m6.md#deferred-kernel-optimization), including layout costs and full-window correctness.
@@ -200,6 +202,6 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
 - Which C2 bucket sizes to retain after attention specialization.
 - Whether to offer adaptive polling (Q5 option D). Compare fixed presets (C) with intervals adjusted to a target time between checks using measured decoder speed. Hold audio, model, graph configuration and token policy fixed. Verify equivalent output, then compare throughput, p95 and worst time between checks, cancellation delay and work queued past a stop across context lengths and GPUs.
-- How many windows it takes to recover the extra startup time of Full versus eager in complete file and live sessions.
+- Startup amortization in complete file and live sessions. In [M8.0](benchmarks/native/m8.md#startup-and-cuda-graphs), Full and eager first-result times overlapped. Full recovered its preparation cost by the second control window in all three runs.
 - Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
 - Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.
