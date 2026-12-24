@@ -171,6 +171,8 @@ if(BUILD_TESTING)
 endif()
 
 if(ORPHEUS_BUILD_BENCHMARKS)
+    orpheus_program(orpheus-recovery benchmarks/native/recovery.cpp)
+    target_link_libraries(orpheus-recovery PRIVATE nlohmann_json::nlohmann_json)
     orpheus_program(orpheus-bench benchmarks/native/main.cpp)
     target_link_libraries(orpheus-bench PRIVATE orpheus-op-checks)
     target_sources(orpheus-bench PRIVATE benchmarks/native/load.cpp)
