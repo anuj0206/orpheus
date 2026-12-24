@@ -25,7 +25,7 @@ WAV reader now                         replay clock / WASAPI later
                              |
                    Transcription session
           sample clock, window selection, prompt,
-            active keys, pedal, event revisions
+           active notes, pedal, event revisions
                              |
            Window request -> Engine -> Window result
                               |
@@ -52,7 +52,17 @@ One workspace handles one call at a time. A session must not store device pointe
 - The synchronous call borrows 480,000 mono float samples, a signed 64-bit sample origin, a valid sample range excluding padding, a prompt ending at the generation cursor, and a half-open output interval. Prompt IDs include BOS and may include previous events. Validate all sizes, IDs and interval bounds before submission.
 - The result owns generated token IDs, the last complete event boundary, a stop reason and optional timings. Distinguish EOS, timestamp boundary, context exhaustion, budget exhaustion, cancellation and invalid numbers. Propagate CUDA failures separately. Never present overflow as a successful empty window.
 - Translate each local 10 ms timestamp to an absolute sample using the window origin plus 160 samples per tick. Keep event time separate from host publication time. A sustained note may begin in one window and end in another. Repeated pitches need distinct identities.
-- Offline mode follows upstream first-window and shifted-prompt rules. Commit each interval once and flush the final padded window. Preserve key releases and pedal changes through quiet tails. Expose a warning for any truncated interval. Never drop an entire silent chunk while musical state is active.
+- Offline mode follows upstream first-window and shifted-prompt rules. Commit each interval once and flush the final padded window. Preserve sustained note endings and pedal changes through quiet tails. Expose a warning for any truncated interval.
+
+### M4 review Q3 · Silence and repetition
+
+The session may skip inference only when no note is active, the pedal is up and no pending events need resolution. Keep the sample clock advancing through skipped audio. Use three safeguards at different stages.
+
+1. **Exact silence.** Before running the frontend, bypass an idle window when all valid PCM samples are zero. Check the whole window so padding or a quiet tail cannot hide earlier music.
+2. **Microphone inactivity.** For streaming, monitor audio activity on the session worker. Keep a rolling buffer while idle and include audio from before wake-up so the first quiet attack survives. Tune the detector on room noise, soft notes and decays.
+3. **Repetitive output.** Detect runaway generation on the GPU, including repeated pedal messages with little timestamp progress. Stop and flag the affected window for recovery. Preserve complete events and unresolved state. Keep the raw reference path available with the guard disabled.
+
+Test each safeguard separately against [the silence and partial-window failures](benchmarks/experiment1.md). Measure work skipped and false stops. Check for missed soft attacks, lost note endings, stuck notes and dropped pedal changes, including genuine repeated pedaling. Choose thresholds from these tests.
 
 ## Compute decisions
 
@@ -95,7 +105,7 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 **M3 review Q5 · Layered decoder validation.** Aim for exact token parity in M4 against a reference using the same precision and prompt. Require exact indexing, packed weights, scales and policy decisions on identical logits. Use documented, operation-specific tolerances for activations and forced-token logits. For every free-generation mismatch, record the first divergence, the competing tokens, their score margins, the numerical error and the resulting event differences. Investigate before accepting a near tie.
 
-Treat a confirmed musical parity regression as a release blocker even when numerical checks pass. Compare matched recordings individually and in aggregate against the reference and aligned MIDI. Check missing, extra and repeated attacks, key releases, sustained endings, velocity, pedal transitions and stuck notes. Review individual failures even if aggregate F1 holds steady. Define acceptance thresholds on the validation set before using them to approve optimizations.
+Treat a confirmed musical parity regression as a release blocker even when numerical checks pass. Compare matched recordings individually and in aggregate against the reference and aligned MIDI. Check missing, extra and repeated attacks, sustained endings, velocity, pedal transitions and stuck notes. Use pedal-adjusted MIDI labels for note endings. Physical key-release scores are diagnostic only. Review individual failures even if aggregate F1 holds steady. Define acceptance thresholds on the validation set before using them to approve optimizations.
 
 **M4 review Q1 · Parity target.** Aim for exact musical agreement with the matching reference and bounded numerical error. Keep strict token comparison for diagnosis. Report how often recordings differ, which events differ, and whether the differences hurt accuracy against aligned MIDI. Estimate the frequency of musical differences on independent performances before calling them rare. The twelve existing validation excerpts cannot establish a low failure probability. The acceptable rate remains open. The [M4 regressions](benchmarks/native/m4.md) still need resolution.
 
@@ -131,9 +141,11 @@ Expose `Engine` and `Session` through the C++ library. Keep model storage, works
 
 Implement window and offline transcription first. For live use, schedule synchronous calls on a worker. The audio callback only timestamps and buffers samples. The worker publishes ordered updates for the UI without holding up capture.
 
-**Revisions.** Assign stable event IDs to note onsets, key releases and pedal changes. Link each onset and release with a note ID so repeated strikes stay distinct. Insert, update or remove provisional events. Commit each surviving event once, after which it is immutable. A committed onset can have a pending release. Recompute affected sustain previews after pedal edits while preserving key release times.
+**M4 review Q2 · Sustained note endings.** Use Aria's predicted ending directly as the note's end time. It already accounts for sustain. Keep pedal predictions on a separate, revisable timeline. Leave physical key-release estimates, API fields and a specialized release model out of the initial design.
 
-**Performance export.** Write [Standard MIDI Files](https://midi.org/standard-midi-files-specification) with Note On, Note Off at key release and [CC64 sustain](https://midi.org/midi-1-0-control-change-messages) (127 down, 0 up). Preserve ordering for events at the same timestamp. Test a repeated pitch under sustain with a revised pedal-up time. Verify that both releases survive MIDI round-trip and only the final pedal change is exported. For future sheet music, consider [MusicXML pedal markings](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/pedal/) alongside rhythm and voice assignment.
+**Revisions.** Assign stable event IDs to note onsets, sustained endings and pedal changes. Link each onset and ending with a note ID so repeated strikes stay distinct. Insert, update or remove provisional events. Commit each surviving event once, after which it is immutable. An onset can be committed before its ending is known. Revising the pedal timeline alone must not extend a note a second time.
+
+**Playback export.** Write [Standard MIDI Files](https://midi.org/standard-midi-files-specification) with Note On at the onset and Note Off at the sustained ending. Omit CC64 sustain messages from playback MIDI to avoid applying sustain twice. When the same pitch ends and restarts at the same timestamp, emit the old Note Off before the new Note On. Round-trip a repeated pitch under sustain and verify both note durations, event order and absence of CC64. Keep pedal predictions available for display and possible future [MusicXML pedal markings](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/pedal/).
 
 ### Audio frontend
 
@@ -146,7 +158,7 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 1. **Windows toolchain, conversion and model loading.** Prove an x64 build can launch a CUDA kernel and link cuBLAS and cuFFT. The sibling engine's local CUDA tree contains nvcc and cudart but lacks those import libraries. Select a compatible full toolkit and MSVC pair. Adapt its safetensors reader and stream, buffer and event wrappers with local tests. No sibling paths or unsupported compiler flags in the build. Compare converted bytes and scales against Experiment 6. Test malformed files, incompatible schemas, loading without the source checkpoint and device round trips.
 2. **Decoder from saved embeddings.** Use Experiment 1's short-0 and long-1 fixtures with one- and 439-token prompts. The stored encoder output is FP32 and first logits are BF16. Generate matching INT8 and BF16 reference traces before comparing native results. Verify one block, six blocks, prefill, forced next logits, cache reset and free generation. Report the first divergent token, logit error and top-two margin. Test silence, boundary removal, NaNs and the final cache slot.
 3. **Audio to embeddings.** Compare silence, edge impulses and real music at the PCM, mel, convolution and encoder boundaries. Verify the complete WAV-to-events path with the same decoder tests.
-4. **File to MIDI.** Test overlapping windows, held keys, repeated pitches, pedal, empty input and EOF. Read exported MIDI back in the Python test harness. Re-run the twelve labeled excerpts. Compare warm, cold, device and end-to-end times against a platform-matched baseline. Treat the 5.43 s WSL result as a reference. The 10× goal means 4.5 s on 45 s of audio.
+4. **File to MIDI.** Test overlapping windows, sustained notes, repeated pitches, pedal, empty input and EOF. Read exported MIDI back in the Python test harness. Re-run the twelve labeled excerpts. Compare warm, cold, device and end-to-end times against a platform-matched baseline. Treat the 5.43 s WSL result as a reference. The 10× goal means 4.5 s on 45 s of audio.
 5. **Paced replay before microphone integration.** Test 50 ms update requests with 100 and 150 ms lookahead. Measure p50/p95 first display and finalization delay, dropped samples, duplicates, revisions and deadline recall. Coalesce obsolete jobs while retaining uncommitted audio. A 50 ms update period at 1.355 ms per forced step allows at most 36 steps before encoder, prefill and policy costs. Re-decoding ten seconds of music every update is unlikely to fit. Evaluate delayed mode if the worker falls behind.
 
 ## Decisions deferred until measurement
