@@ -64,6 +64,7 @@ add_executable(orpheus-window tools/window.cpp)
 target_link_libraries(orpheus-window PRIVATE orpheus nlohmann_json::nlohmann_json)
 
 if(BUILD_TESTING OR ORPHEUS_BUILD_BENCHMARKS)
+    orpheus_program(orpheus-encoder-review benchmarks/native/encoder_review.cpp)
     orpheus_program(orpheus-audio-check benchmarks/native/audio.cpp)
     target_link_libraries(orpheus-audio-check PRIVATE nlohmann_json::nlohmann_json)
     orpheus_program(orpheus-decoder benchmarks/native/decoder.cpp)

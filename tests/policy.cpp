@@ -16,6 +16,9 @@ int main() try {
     std::copy_n(laptop, sizeof(laptop), device.properties.name);
     DecoderOptions config;
     REQUIRE(config.selection == SelectionMath::aria);
+    config.step_rounding = Rounding::encoder_128;
+    expect_error<std::invalid_argument>([&] { config.resolve_attention(device); });
+    config.step_rounding = Rounding::standard;
     const auto measured = config.resolve_attention(device);
     REQUIRE(measured.cross.math == AttentionMath::ordered);
     REQUIRE(measured.scratch_floats() == 12 * capacity);

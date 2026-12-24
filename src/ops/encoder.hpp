@@ -3,6 +3,12 @@
 #include "ops/audio.hpp"
 
 namespace orpheus::ops {
+// Internal numerical diagnostics. Production always uses the empty configuration.
+struct EncoderProbe {
+    bool reverse_tiles = false;
+    bool welford = false;
+};
+
 // Views borrow the model. The caller owns one stream, cuBLAS and scratch.
 class Encoder {
 public:
@@ -11,7 +17,8 @@ public:
     static constexpr std::size_t scratch_bytes =
         audio_rows * audio_width * (14 * sizeof(BF) + sizeof(float)) + 256;
     void run(Matrix<const float> features, Matrix<float> embeddings, const Linear& linear,
-             ScratchArena& scratch, const Stream& stream, const AudioTrace& trace = {}) const;
+             ScratchArena& scratch, const Stream& stream, const AudioTrace& trace = {},
+             EncoderProbe probe = {}) const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

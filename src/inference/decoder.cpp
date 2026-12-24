@@ -121,7 +121,7 @@ std::size_t AttentionPlan::scratch_floats() const {
 
 AttentionPlan DecoderOptions::resolve_attention(const DeviceProfile& device) const {
     if (step_rounding != Rounding::standard) {
-        if (attention || step_rounding == Rounding::tiled_prefill)
+        if (attention || step_rounding == Rounding::tiled_prefill || step_rounding == Rounding::encoder_128)
             throw std::invalid_argument("step rounding requires reference attention");
         return {};
     }

@@ -55,7 +55,8 @@ Encoder::Encoder(const Model& model) : impl_(std::make_unique<Impl>(model)) {}
 Encoder::~Encoder() = default;
 
 void Encoder::run(Matrix<const float> features, Matrix<float> x, const Linear& linear,
-                  ScratchArena& scratch, const Stream& stream, const AudioTrace& trace) const {
+                  ScratchArena& scratch, const Stream& stream, const AudioTrace& trace,
+                  EncoderProbe probe) const {
     using namespace audio_detail;
     detail::dense(features);
     detail::dense(x);
@@ -87,7 +88,7 @@ void Encoder::run(Matrix<const float> features, Matrix<float> x, const Linear& l
     Cache<BF> keys(scratch.reserve<BF>(plane, 256), {12, audio_rows, 64});
     Cache<BF> values(scratch.reserve<BF>(plane, 256), {12, audio_rows, 64});
     auto normalize = [&](Norm n) {
-        layer_norm(x, n.weight, n.bias, normalized, stream);
+        layer_norm(x, n.weight, n.bias, normalized, stream, probe.welford);
         to_bf16(normalized, input, stream);
     };
     for (const auto& block : w.blocks) {
@@ -97,7 +98,8 @@ void Encoder::run(Matrix<const float> features, Matrix<float> x, const Linear& l
         linear.project(block.value, input, v);
         write_kv(k, v, keys, values, stream);
         // The cross mode is the general unmasked multi-query kernel.
-        attention(Attention::cross, q, keys, values, context, stream);
+        attention(Attention::cross, q, keys, values, context, stream, nullptr, {}, {},
+                  probe.reverse_tiles ? Rounding::encoder_128 : Rounding::standard);
         if (&block == &w.blocks.front()) snapshot(trace, stream, "attention", context);
         linear.project(block.out, context, q);
         rounded_add(x, q, x, stream);
@@ -108,7 +110,7 @@ void Encoder::run(Matrix<const float> features, Matrix<float> x, const Linear& l
         rounded_add(x, q, x, stream);
         snapshot(trace, stream, block.label, x);
     }
-    layer_norm(x, w.final_norm.weight, w.final_norm.bias, normalized, stream);
+    layer_norm(x, w.final_norm.weight, w.final_norm.bias, normalized, stream, probe.welford);
     check(cudaMemcpyAsync(x.data(), normalized.data(), plane * sizeof(float), cudaMemcpyDeviceToDevice, stream.get()));
     snapshot(trace, stream, "encoder", x);
 }

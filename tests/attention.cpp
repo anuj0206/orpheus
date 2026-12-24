@@ -264,6 +264,9 @@ int main(int argc, char** argv) try {
         attention(Attention::cross, query, cross_k.slice<1>(0, 1499), cross_v.slice<1>(0, 1499),
                   dest, stream, nullptr, {}, {}, Rounding::tiled_prefill);
     });
+    expect_error<std::invalid_argument>([&] {
+        attention(Attention::cross, query, cross_k, cross_v, dest, stream, nullptr, {}, {}, Rounding::encoder_128);
+    });
     // A misaligned query must fall back without violating the paired-load contract.
     DeviceBuffer<BF> shifted(channels + 1);
     shifted.upload(std::span(input).first(channels), stream, 1);
@@ -318,6 +321,29 @@ int main(int argc, char** argv) try {
     const float numerator = 768 * float(BF(std::exp(-1.f)));
     const float expected = float(BF(numerator / (732 + 768 * std::exp(-1.f))));
     for (int c = 0; c < channels; ++c) REQUIRE(float(result[c]) == expected);
+
+    // Encoder rounding diagnostic. The final partial tile sets the running
+    // peak to 1 for every tile except the first, whose maximum is 2.
+    for (int i = 0; i < 1500; ++i) {
+        const float score = i < 126 ? 2.f : (i < 128 || i == 1499 ? 1.f : 0.f);
+        for (int h = 0; h < channels; h += width) {
+            input[i * packed + h] = BF(8.f);
+            input[i * packed + channels + h] = BF(score);
+        }
+        for (int c = 0; c < channels; ++c)
+            input[i * packed + 2 * channels + c] = BF(i >= 126 && i < 1499 ? 1.f : 0.f);
+    }
+    data.upload(input, stream);
+    write_kv(k.slice<0>(0, 1500), v.slice<0>(0, 1500), cross_k, cross_v, stream);
+    DeviceBuffer<BF> full(1500 * channels);
+    attention(Attention::cross, q.slice<0>(0, 1500), cross_k, cross_v,
+              Matrix<BF>(full.span(), {1500, channels}), stream, nullptr, {}, {}, Rounding::encoder_128);
+    std::vector<BF> observed(full.size());
+    full.download(observed, stream);
+    stream.synchronize();
+    const float e = std::exp(-1.f);
+    const float rounded = float(BF(float(BF(e)) * (2 + 1371 * e) / (126 + 3 * e + 1371 * e * e)));
+    for (auto value : observed) REQUIRE(float(value) == rounded);
 
     std::cout << ref.checked << " outputs checked against FP64, max abs error " << ref.worst
               << ", " << prefill.size() << " prefill/decode outputs identical\n";

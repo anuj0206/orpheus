@@ -93,7 +93,20 @@ __global__ void attention_kernel(const BF* q, int qr, const BF* keys, int kh,
     // Single-query prefill on the reference GPU groups two 256-key
     // tiles per split, visiting the right tile first. Round only the
     // numerator at the running maximum, then restore the global scale.
-    __shared__ float maxima[6];
+    constexpr bool encoder = mode == Rounding::encoder_128;
+    __shared__ float maxima[encoder ? 12 : 6];
+    if constexpr (encoder) {
+        // Diagnostic only. Approximate BF16 rounding at the running maximum
+        // of reverse-order 128-key tiles, retaining the FP32 denominator.
+        float running = -CUDART_INF_F;
+        for (int tile = 11; tile >= 0; --tile) {
+            const int pos = tile * 128 + t;
+            const float x = t < 128 && pos < length ? scores[pos] : -CUDART_INF_F;
+            running = fmaxf(running, reduce<true>(x, partial));
+            if (!t) maxima[tile] = running;
+        }
+        __syncthreads();
+    }
     if constexpr (tiled) {
         for (int begin = 0; begin < length; begin += threads) {
             const float x = begin + t < length ? scores[begin + t] : -CUDART_INF_F;
@@ -105,9 +118,9 @@ __global__ void attention_kernel(const BF* q, int qr, const BF* keys, int kh,
     float total = 0;
     for (int pos = t; pos < length; pos += threads) {
         const float value = expf(scores[pos] - peak);
-        if constexpr (tiled) {
-            const int tile = pos / threads;
-            const float local = fmaxf(maxima[tile], maxima[tile | 1]);
+        if constexpr (tiled || encoder) {
+            const int tile = pos / (encoder ? 128 : threads);
+            const float local = encoder ? maxima[tile] : fmaxf(maxima[tile], maxima[tile | 1]);
             scores[pos] = float(__float2bfloat16_rn(expf(scores[pos] - local))) * expf(local - peak);
         } else {
             scores[pos] = value;
@@ -391,6 +404,15 @@ void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<c
                     "invalid attention lengths or output shape");
     detail::require(config.valid() && scratch.size() >= config.scratch_floats(count),
                     "invalid attention launch or insufficient split storage");
+    if (rounding == Rounding::encoder_128) {
+        detail::require(!causal && count == 1500 && q.extent(0) == count && !config.threads,
+                        "expected full encoder attention for rounding probe");
+        attention_kernel<Rounding::encoder_128><<<dim3(int(count), heads), threads, count * sizeof(float), stream.get()>>>(
+            q.data(), int(q.stride(0)), keys.data(), int(keys.stride(0)),
+            values.data(), int(values.stride(0)), out.data(), int(count), false, nullptr);
+        check(cudaGetLastError());
+        return;
+    }
     if (rounding != Rounding::standard) {
         detail::require(q.extent(0) == 1 && !config.threads &&
                         (rounding != Rounding::tiled_prefill || (!causal && count == 1500)),

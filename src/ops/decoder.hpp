@@ -74,8 +74,8 @@ struct AttentionConfig {
         return splits > 1 ? 12 * 66 * std::size_t(splits) : 0;
     }
 };
-// Numerical probes for the one-query reference kernel only.
-enum class Rounding { standard, tiled_prefill, scaled, normalized, scaled_normalized };
+// Numerical probes only. encoder_128 is restricted to full unmasked encoder inputs.
+enum class Rounding { standard, tiled_prefill, scaled, normalized, scaled_normalized, encoder_128 };
 
 void attention(Attention kind, Matrix<const BF> q, Cache<const BF> keys, Cache<const BF> values,
                Matrix<BF> out, const Stream& stream, const int* device_position = nullptr,
