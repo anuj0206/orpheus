@@ -95,6 +95,23 @@ Write one explicit C++ implementation and keep eager execution available for val
 
 **Native decoder benchmark.** Compare eager, C1 and C2 with identical INT8 weights, token policy, cache layout and polling interval. First verify token IDs, stop reasons and cache bounds against eager, including a stop just before a bucket change. Test lengths immediately below, at and above each interior boundary and the final valid slot. Time warmed fixed-work replay and full generation separately on the Experiment 1 fixtures. Report median and p95 step latency, complete window time, capture and instantiation cost, and peak device memory. Include graph switches in timed runs. Prefer C1 if C2 provides no repeatable end-to-end benefit.
 
+**M5.2 Q1 · Graph preparation.** When replay is enabled, prepare graphs during decoder construction once the model, kernel choices and workspace addresses are stable. Ordinary callers can generate immediately without a separate warmup call. Keep prepared graphs for the lifetime of that decoder and reuse them across audio windows.
+
+| Preparation policy | At decoder construction | During generation |
+| --- | --- | --- |
+| Automatic (initial default) | Prepare the common graphs. With C1 this prepares the only graph. | Prepare any missing graph on first use and retain it. |
+| Full | Prepare every graph in the selected execution plan, including first replay and synchronization. Reset decoder state before returning. | No graph preparation during transcription. |
+| Lazy | Defer all graphs. | Prepare each graph once as needed. |
+| Disabled | Skip graph preparation. | Use the eager decoder. |
+
+An optional warmup call can finish preparing the remaining graphs before recording starts. Repeated calls reuse prepared graphs. Full preparation covers the active decoder configuration only. Keep the set of common buckets open until measured.
+
+**Startup and first-use benchmark (planned).** Compare Automatic and Full against Lazy and Disabled with the same weights, workspace, kernels and polling policy. Run C1 and C2 separately. For C1, Automatic and Full should coincide.
+
+1. Measure wall time from process start to ready and separately from decoder construction to ready with the model already loaded. Record the total time for the entire graph set, including library warmup, capture, instantiation, upload, first replay, synchronization and state reset. Report per-graph costs, peak and retained device memory, and the incremental cost over Disabled. Repeat in fresh processes and with a resident model.
+2. Measure the first request and first visit to each capacity against the same requests on a warmed decoder. Exercise every boundary, including 2,048 and 4,096 capacity, since the [M5.1 windows](benchmarks/native/m5.md) only reach the 1,024 bucket. Report median, p95 and worst observed update delay, along with graph creation counts during generation. Verify zero new graphs under Full and exact eager output after warmup.
+3. Prefer Full for live use if the added startup time and memory are acceptable. Consider making it the general default if Automatic saves little. Check paced replay for missed update deadlines before making claims about streaming consistency.
+
 **Make stopping testable.** First implement one eager decode step and a CPU policy oracle. Match upstream pedal bias, ID adjustment, EOS and removal of a boundary timestamp plus its event opener. Protect prompt tokens. Then move policy and counters on device. Compare polling every 1, 4 and 8 steps. A stop flag must prevent further writes, including KV writes beyond capacity. Check full sequences before graph capture. Experiment 4's deferred fixed span cannot substitute for a stopping implementation.
 
 **M3 review Q3 · Decoder control.** Use GPU-owned token, position, valid length, counts and stop/error state with CPU scheduling and periodic polling as the baseline. Keep the eager CPU policy oracle. In M5, compare repeated single-step replay with a bounded CUDA Graph WHILE loop using the same device state and stop policy. Return control on termination, bucket boundary or step budget. Also test running to termination within a single full-capacity graph if supported. Measure host launches, synchronization, total time, time to publish updates and cancellation delay before selecting a default.
@@ -165,5 +182,6 @@ Start with a working CMake build, CTest, a native benchmark convention and only 
 
 - Whether short-context INT8 keeps the Experiment 3 onset scores. The Experiment 6 validation used full audio.
 - Which execution mode to enable by default and which bucket sizes to retain after the native decoder benchmark.
+- Whether to prepare all graphs at decoder construction by default after comparing total startup cost, memory use and first-use delays.
 - Whether to use [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi) directly or through an audio library. Keep capture callbacks limited to buffering and timestamping.
 - Whether live preview needs a separate fast model. Keep provisional events revisable and export finalized events only.
