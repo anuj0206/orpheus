@@ -259,15 +259,68 @@ void check_replay(const std::shared_ptr<const Model>& model, const std::filesyst
     std::cout << mode << " A/B/C match through stops, tails, polls and bucket switches\n";
 }
 
-void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir, bool replay) {
+constexpr std::array<DecoderOptions, 3> final_plans{{
+    {.preparation = GraphPreparation::disabled, .attention = AttentionPlan{}},
+    {.attention = AttentionPlan{}}, {}
+}};
+constexpr std::array final_names{"eager", "graphs", "default"};
+
+// Fresh-process benchmark. The parent measures launch to the ready marker.
+void cold(const char* weights, const char* directory, int variant) {
+    require(variant >= 0 && variant < 3, "expected cold mode 0, 1 or 2");
+    auto start = Clock::now();
+    const auto initial = device_profile();
+    const double context_ms = elapsed(start);
+    start = Clock::now();
+    auto model = std::make_shared<Model>(Model::load(weights));
+    const double model_ms = elapsed(start);
+    const auto mode = precision_name(model->precision());
+    const auto after_model = device_profile();
+    start = Clock::now();
+    Decoder decoder(model, final_plans[variant]);
+    const double prepare_ms = elapsed(start);
+    std::cout << "ready" << std::endl;
+    const auto prepared = device_profile();
+    const auto graphs = decoder.prepared_graphs();
+    require(graphs == (variant ? graph_capacities.size() : 0), "incorrect preparation");
+    start = Clock::now();
+    Window short_window(directory, mode, "short-0"), long_window(directory, mode, "long-1");
+    const double inputs_ms = elapsed(start);
+    std::array<Result, 3> results;
+    std::array<double, 3> ms;
+    for (int i = 0; i < 3; ++i) {
+        auto request = (i == 1 ? long_window : short_window).bulk();
+        start = Clock::now();
+        results[i] = decoder.generate(request);
+        ms[i] = elapsed(start);
+        require(graphs == decoder.prepared_graphs(), "captured during playback");
+        schedule(results[i], int(request.prompt.size()), request.poll, 0, variant ? 2 : 0);
+    }
+    const auto after = device_profile();
+    matching(results[0], results[2]);
+    json outputs = json::array();
+    for (const auto& r : results)
+        outputs.push_back({r.tokens, r.steps, r.last, name(r.stop), r.complete, r.scheduled});
+    auto used = [&](const DeviceProfile& d) {
+        return std::int64_t(initial.free_bytes) - std::int64_t(d.free_bytes);
+    };
+    std::cout << json{{"precision",mode},{"mode",final_names[variant]},{"gpu",initial.properties.name},
+                      {"context_ms",context_ms},{"model_ms",model_ms},{"prepare_ms",prepare_ms},
+                      {"inputs_ms",inputs_ms},{"windows_ms",ms},{"graphs",graphs},{"outputs",outputs},
+                      {"model_bytes",model->payload().size()},{"workspace_bytes",decoder.workspace_bytes()},
+                      {"device_delta_bytes",{used(after_model),used(prepared),used(after)}}}.dump() << '\n';
+}
+
+void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem::path& dir,
+               bool replay, bool final_run = false) {
     const std::string mode = precision_name(model->precision());
     constexpr std::array<DecoderOptions, 3> layouts{{
         // Keep graph timing comparisons on identical reference attention.
         {.preparation = GraphPreparation::disabled}, {.layout = GraphLayout::single},
         {.attention = AttentionPlan{}}
     }};
-    const auto names = replay ? replay_names : std::array{"eager", "c1", "c2"};
-    const auto& configs = replay ? variants : layouts;
+    const auto names = final_run ? final_names : replay ? replay_names : std::array{"eager", "c1", "c2"};
+    const auto& configs = final_run ? final_plans : replay ? variants : layouts;
     std::array<std::unique_ptr<Decoder>, 3> engines;
     if (replay) {
         for (int round = -1; round < 9; ++round) {
@@ -307,7 +360,7 @@ void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem:
                                 launches(result) + 3 * result.grouped_launches == launches(expected) &&
                                 (j == 0 || result.grouped_launches > 0), "unexpected replay schedule");
                     } else {
-                        schedule(result, int(request.prompt.size()), request.poll, 0, j);
+                        schedule(result, int(request.prompt.size()), request.poll, 0, final_run && j ? 2 : j);
                     }
                     require(prepared == engines[j]->prepared_graphs() && result.scheduled == expected.scheduled,
                             "benchmark not warmed or unequal step count");
@@ -327,13 +380,18 @@ void benchmark(const std::shared_ptr<const Model>& model, const std::filesystem:
 
 int main(int argc, char** argv) try {
     const std::string_view action = argc > 1 ? argv[1] : "";
-    if (!(argc == 4 && (action == "--verify" || action == "--bench" ||
+    if (argc == 5 && action == "--cold") {
+        cold(argv[2], argv[3], std::stoi(argv[4]));
+        return 0;
+    }
+    if (!(argc == 4 && (action == "--verify" || action == "--bench" || action == "--final" ||
                          action == "--verify-replay" || action == "--replay")) &&
         !(argc == 3 && action == "--startup"))
-        throw std::invalid_argument("usage: orpheus-graphs --verify|--bench|--verify-replay|--replay MODEL FIXTURE_DIR or --startup MODEL");
+        throw std::invalid_argument("usage: orpheus-graphs --verify|--bench|--final|--verify-replay|--replay MODEL FIXTURE_DIR or --startup MODEL or --cold MODEL FIXTURE_DIR INDEX");
     auto model = std::make_shared<Model>(Model::load(argv[2]));
     if (action == "--startup") preparation(model);
-    else if (action == "--bench" || action == "--replay") benchmark(model, argv[3], action == "--replay");
+    else if (action == "--bench" || action == "--replay" || action == "--final")
+        benchmark(model, argv[3], action == "--replay", action == "--final");
     else if (action == "--verify-replay") check_replay(model, argv[3]);
     else {
         verify(model, argv[3]);

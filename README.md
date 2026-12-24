@@ -8,7 +8,7 @@ Start with the [native build and tests](docs/development.md), then [prepare the 
 
 [M5.3](benchmarks/native/m53-attention.md) found faster split attention that changed sustained note endings. [M5.4](benchmarks/native/m54-numerics.md) preserves the original order of additions. It matched all 19,603 native choices and is enabled for the RTX 4050 Laptop GPU with the default graph settings. The same study checks CPU, CUDA and Aria token selection on identical scores.
 
-[M5.5](benchmarks/native/m55-gemv.md) profiles the three single-token INT8 projections under CUDA Graph replay. It covers their memory access patterns, timing and remaining optimization opportunities.
+[M5.5](benchmarks/native/m55-gemv.md) profiles the three single-token INT8 projections under CUDA Graph replay. [M5.6](benchmarks/native/m56.md) compares warm latency, startup, GPU memory and time to the first result across eager, graphs and ordered attention.
 
 The six experiments below use a separate research environment on an RTX 4050 Laptop GPU. See the [Orpheus engine design](ARCHITECTURE.md) and [original research plan](PLAN.md).
 
