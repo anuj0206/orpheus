@@ -38,6 +38,10 @@ The [M8.0 pipeline profile](benchmarks/native/m8.md) measured 21.93× real time 
 
 [M8.1](benchmarks/native/m81.md) measured a 1.47× speedup for one encoder attention call with ordered tiling. Offline transcription now uses this kernel for encoder and multi-row prompt cross-attention on the RTX 4050 Laptop GPU. All 12 validation files produced identical MIDI. Other GPUs retain the reference implementation. In simulated INT8 updates, ordered tiling took 100 ms at the median. The experimental Tensor Core kernel took 41 ms and changed some sustained endings.
 
+## Future product ideas
+
+**Practice with sheet music.** Let pianists upload a score, play through it, and receive a performance grade with feedback by measure. Align the transcription to the score as the player speeds up or slows down. Highlight missed, extra, or incorrect notes and rhythm differences. Flag uncertain detections for review so transcription errors don't unfairly lower the grade.
+
 ## Earlier milestones
 
 M4 [runs the decoder](docs/decoder.md) on saved Aria encoder features in INT8 and BF16. The [benchmark and parity report](benchmarks/native/m4.md) records known differences from upstream. The [experimental M6 window API and CLI](docs/m6.md) transcribe up to 30 seconds of 16 kHz mono PCM or WAV into timed events. See the [M6 validation](benchmarks/native/m6.md) and [final numerical review](benchmarks/native/m6-closeout.md) for the remaining token and pedal differences.
