@@ -59,7 +59,7 @@ One workspace handles one call at a time. A session must not store device pointe
 The session may skip inference only when no note is active, the pedal is up and no pending events need resolution. Keep the sample clock advancing through skipped audio. Use three safeguards at different stages.
 
 1. **Exact silence.** Before running the frontend, bypass an idle window when all valid PCM samples are zero. Check the whole window so padding or a quiet tail cannot hide earlier music.
-2. **Microphone inactivity.** For streaming, monitor audio activity on the session worker. Keep a rolling buffer while idle and include audio from before wake-up so the first quiet attack survives. Tune the detector on room noise, soft notes and decays.
+2. **Background noise.** Share the [M7 adaptive detector](docs/m7.md#q61-shared-adaptive-silence-detection) between file and live sessions. Estimate the noise floor from frame energy and peaks. Run inference when activity is uncertain. Keep a rolling buffer while idle and include audio from before wake-up so the first quiet attack survives. Tune the detector on room noise, soft notes and decays.
 3. **Repetitive output.** The [M4 bulk decoder](docs/decoder.md#repetition-guard) flags pedal loops on the GPU and withholds the suspect suffix from the usable prefix. Keep raw reference generation available. The future session layer must preserve unresolved state and handle recovery.
 
 Test each safeguard separately against [the silence and partial-window failures](benchmarks/experiment1.md). Measure work skipped and false stops. Check for missed soft attacks, lost note endings, stuck notes and dropped pedal changes, including genuine repeated pedaling. Choose thresholds from these tests.
