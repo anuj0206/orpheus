@@ -17,12 +17,16 @@ int main() try {
     DecoderOptions config;
     REQUIRE(config.encoder_attention == MultiRow::reference && config.prompt_cross == MultiRow::reference);
     REQUIRE(config.prompt_self == MultiRow::reference);
-    auto check_offline = [&](MultiRow expected) {
+    auto check_audio = [&](MultiRow expected, MultiRow live_self) {
         const auto options = DecoderOptions::offline_window(device);
         REQUIRE(options.audio_input && options.encoder_attention == expected && options.prompt_cross == expected);
-        REQUIRE(options.prompt_self == MultiRow::reference);
+        REQUIRE(options.prompt_self == expected);
+        const auto preview = DecoderOptions::live_preview(device);
+        const auto kernel = device.native_bf16() ? MultiRow::compensated : MultiRow::reference;
+        REQUIRE(preview.audio_input && preview.encoder_attention == kernel && preview.prompt_cross == kernel);
+        REQUIRE(preview.prompt_self == live_self);
     };
-    check_offline(MultiRow::ordered);
+    check_audio(MultiRow::ordered, MultiRow::compensated);
     REQUIRE(config.selection == SelectionMath::aria);
     config.step_rounding = Rounding::encoder_128;
     expect_error<std::invalid_argument>([&] { config.resolve_attention(device); });
@@ -45,12 +49,14 @@ int main() try {
     REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
     config.preparation = GraphPreparation::full;
     device.properties.minor = 6;
-    check_offline(MultiRow::reference);
+    check_audio(MultiRow::reference, MultiRow::reference);
     REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
     device.properties.minor = 9;
     device.properties.name[0] = 'X';
-    check_offline(MultiRow::reference);
+    check_audio(MultiRow::reference, MultiRow::reference);
     REQUIRE(config.resolve_attention(device).scratch_floats() == 0);
+    device.properties.major = 7;
+    check_audio(MultiRow::reference, MultiRow::reference);
 
     const Request raw{};
     REQUIRE(raw.poll == 1 && !raw.guard_repetition);

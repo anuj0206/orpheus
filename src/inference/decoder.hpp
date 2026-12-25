@@ -36,8 +36,9 @@ struct DecoderOptions {
     ops::MultiRow encoder_attention = ops::MultiRow::reference;
     ops::MultiRow prompt_cross = ops::MultiRow::reference;
     ops::MultiRow prompt_self = ops::MultiRow::reference;
-    // Public file and window transcribers only. Keep preview and diagnostic defaults independent.
+    // Production policies. Default-constructed options keep the diagnostic reference.
     static DecoderOptions offline_window(const DeviceProfile& device);
+    static DecoderOptions live_preview(const DeviceProfile& device);
     AttentionPlan resolve_attention(const DeviceProfile& device) const;
 };
 

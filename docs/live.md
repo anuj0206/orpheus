@@ -36,7 +36,7 @@ Wait for the dashboard before playing. Check that the meter responds to the pian
 
 The microphone callback writes mono samples into a bounded queue. The consumer applies the same sinc resampler as file input, builds 16 kHz windows and runs CUDA. A queue overflow interrupts the take with an error to avoid silently shifting the recording clock. Device sample rates from 16 to 96 kHz are supported.
 
-Orpheus fills missing history with silence at startup. It keeps ten seconds of rolling history, carries held notes and pedal across shifts, and flushes the final partial interval at stop. The preview uses compensated Tensor Core attention on supported GPUs, plus [requested-end stopping](../benchmarks/native/m82.md) every four choices.
+Orpheus fills missing history with silence at startup. It keeps ten seconds of rolling history, carries held notes and pedal across shifts, and flushes the final partial interval at stop. The preview uses compensated Tensor Core attention for the encoder and prompt cross-attention on supported GPUs, plus [requested-end stopping](../benchmarks/native/m82.md) every four choices. On the RTX 4050 Laptop GPU, [prompt self-attention](../benchmarks/native/m83.md) also uses compensated attention during preview and ordered tiling during offline MIDI refinement.
 
 Preview-only sessions retain bounded audio history. With either output option, the process holds the take in memory until stop (about 3.84 MB of sample data per minute). No raw recording is written unless you request `--save-wav`. The WAV contains the 16 kHz mono float samples fed to the model and is written before MIDI refinement. It is subject to the 32-bit RIFF size limit. Closing the process abruptly can lose the in-memory take.
 

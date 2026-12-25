@@ -6,10 +6,8 @@ namespace orpheus::live {
 using namespace inference;
 
 WindowRunner preview_decoder(const std::filesystem::path& path) {
-    const auto device = device_profile();
-    const auto kernel = device.native_bf16() ? ops::MultiRow::compensated : ops::MultiRow::reference;
     auto decoder = std::make_shared<Decoder>(std::make_shared<Model>(Model::load(path)),
-        DecoderOptions{.audio_input = true, .encoder_attention = kernel, .prompt_cross = kernel});
+        DecoderOptions::live_preview(device_profile()));
     // Prime the audio frontend and both single- and multi-token prompt paths.
     std::vector<float> padded(window_size);
     auto discard = [](std::span<const WindowEvent>) {};

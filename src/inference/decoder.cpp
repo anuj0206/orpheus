@@ -132,7 +132,18 @@ DecoderOptions DecoderOptions::offline_window(const DeviceProfile& device) {
     if (tested_4050_laptop(device)) {
         config.encoder_attention = MultiRow::ordered;
         config.prompt_cross = MultiRow::ordered;
+        config.prompt_self = MultiRow::ordered;
     }
+    return config;
+}
+
+DecoderOptions DecoderOptions::live_preview(const DeviceProfile& device) {
+    DecoderOptions config{.audio_input = true};
+    if (device.native_bf16()) {
+        config.encoder_attention = MultiRow::compensated;
+        config.prompt_cross = MultiRow::compensated;
+    }
+    if (tested_4050_laptop(device)) config.prompt_self = MultiRow::compensated;
     return config;
 }
 

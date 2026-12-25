@@ -361,6 +361,8 @@ int main(int argc, char** argv) try {
     }
     if (action == "ordered-files" || action == "ordered-self-files")
         options = DecoderOptions::offline_window(device_profile());
+    // Keep the M8.2 offline baseline distinct after M8.3 adoption.
+    if (action == "ordered-files") options.prompt_self = ops::MultiRow::reference;
     if (action == "ordered-self-files") options.prompt_self = ops::MultiRow::ordered;
     if (feedback) {
         const std::string_view kernel(argv[4]);
