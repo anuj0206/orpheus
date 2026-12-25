@@ -16,9 +16,11 @@ int main() try {
     std::copy_n(laptop, sizeof(laptop), device.properties.name);
     DecoderOptions config;
     REQUIRE(config.encoder_attention == MultiRow::reference && config.prompt_cross == MultiRow::reference);
+    REQUIRE(config.prompt_self == MultiRow::reference);
     auto check_offline = [&](MultiRow expected) {
         const auto options = DecoderOptions::offline_window(device);
         REQUIRE(options.audio_input && options.encoder_attention == expected && options.prompt_cross == expected);
+        REQUIRE(options.prompt_self == MultiRow::reference);
     };
     check_offline(MultiRow::ordered);
     REQUIRE(config.selection == SelectionMath::aria);

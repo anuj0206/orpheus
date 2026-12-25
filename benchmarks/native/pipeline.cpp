@@ -125,12 +125,16 @@ void set_limit(Input& in, char mode, int end, int lookahead) {
 }
 
 void rolling(Decoder& decoder, const std::string& id, int lookahead, int count,
-             const std::string& rules, const std::string& action, int offset) {
+             const std::string& rules, const std::string& action, int offset,
+             std::span<Decoder*> variants = {}) {
+    // M8.3 rotates the four prefill kernels on identical PCM and reference
+    // histories. Keep A's requested-end stop and all other kernels fixed.
+    const bool causal = !variants.empty();
     const bool trace = action == "capture", profile = action == "profile", paced = action == "paced";
     require(count >= 1 && count <= 200 && (lookahead == 100 || lookahead == 150), "invalid update grid");
     const bool frozen = action == "frozen";
     require(!rules.empty() && (frozen || rules.size() == 1 || rules[0] == 'R'), "expected reference first");
-    require(action == "screen" || frozen || rules.size() == 1, "profile one rule at a time");
+    require(action == "screen" || frozen || causal || rules.size() == 1, "profile one rule at a time");
     // Reuse the exact same unrestricted histories for additional candidates.
     // Avoid regenerating long runs of tokens in zero padding on every pass.
     std::vector<std::vector<int>> history;
@@ -161,8 +165,11 @@ void rolling(Decoder& decoder, const std::string& id, int lookahead, int count,
     if (lookahead == 150) append(0);
     if (!offset) {
         append(int(lookahead == 150));
-        set_limit(in, rules[0], 10050, lookahead);
-        for (int j = 0; j < 3; ++j) run(decoder, in);
+        set_limit(in, causal ? 'A' : rules[0], 10050, lookahead);
+        for (int j = 0; j < 3; ++j) {
+            if (causal) for (auto* d : variants) run(*d, in);
+            else run(decoder, in);
+        }
     }
     AudioProfile markers;
     const auto origin = Clock::now();
@@ -177,8 +184,8 @@ void rolling(Decoder& decoder, const std::string& id, int lookahead, int count,
         std::vector<Pass> passes(rules.size());
         for (std::size_t j = 0; j < rules.size(); ++j) {
             const auto k = (i+offset+j)%rules.size();
-            set_limit(in, rules[k], end, lookahead);
-            passes[k] = run(decoder, in, nullptr, trace);
+            set_limit(in, causal ? 'A' : rules[k], end, lookahead);
+            passes[k] = run(causal ? *variants[k] : decoder, in, nullptr, trace);
         }
         const auto prompt_size = in.prompt.size();
         const auto merge = Clock::now();
@@ -206,6 +213,10 @@ void rolling(Decoder& decoder, const std::string& id, int lookahead, int count,
             row.update({{"id",id},{"end",end},{"lookahead",lookahead},{"rule",rules.substr(j,1)},
                         {"prompt_tokens",prompt_size},{"limited",r.preview_limited},
                         {"complete",r.complete},{"tokens",r.tokens}});
+            if (causal) {
+                row["rule"] = "A";
+                row["kernel"] = rules.substr(j,1);
+            }
             if (profile) row.update({{"stages",stages},{"input",input_ms},{"history",history_ms}});
             if (paced) row.update({{"wait",wait_ms},{"ready",ready_ms}});
             std::cout << row.dump() << std::endl;
@@ -329,8 +340,10 @@ void file(Decoder& decoder, const Path& input, AudioProfile* markers, const Path
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|ordered-files|audit|screen|profile|paced|capture [args]");
+    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|ordered-files|ordered-self-files|audit|screen|profile|paced|capture|causal|feedback [args]");
     const std::string policy(argv[2]), action(argv[3]);
+    const bool causal = action == "causal";
+    const bool feedback = action == "feedback";
     require(policy == "full" || policy == "lazy" || policy == "eager", "bad graph policy");
     const auto start = Clock::now();
     check(cudaFree(nullptr));
@@ -340,13 +353,20 @@ int main(int argc, char** argv) try {
     const double loaded = elapsed(start);
     DecoderOptions options;
     options.audio_input = true;
-    const bool updates = action == "screen" || action == "frozen" || action == "profile" ||
+    const bool updates = causal || feedback || action == "screen" || action == "frozen" || action == "profile" ||
                          action == "capture" || action == "paced";
     if (updates) {
         require(argc >= 8, "expected rules, updates, lookahead and recording IDs");
         options.encoder_attention = options.prompt_cross = ops::MultiRow::compensated;
     }
-    if (action == "ordered-files") options = DecoderOptions::offline_window(device_profile());
+    if (action == "ordered-files" || action == "ordered-self-files")
+        options = DecoderOptions::offline_window(device_profile());
+    if (action == "ordered-self-files") options.prompt_self = ops::MultiRow::ordered;
+    if (feedback) {
+        const std::string_view kernel(argv[4]);
+        require(kernel == "T" || kernel == "C", "expected feedback T or C");
+        options.prompt_self = kernel == "T" ? ops::MultiRow::tensor : ops::MultiRow::compensated;
+    }
     // Keep the measured Full C2 attention plan even for startup controls.
     // Otherwise eager and explicit warmup also switch attention kernels.
     if (policy != "full") options.attention = options.resolve_attention(device_profile());
@@ -369,8 +389,20 @@ int main(int argc, char** argv) try {
     if (updates) {
         const bool trace = action == "capture";
         require(!trace || (argc == 8 && std::string(argv[5]) == "1"), "capture one update");
+        std::vector<std::unique_ptr<Decoder>> extra;
+        std::vector<Decoder*> variants;
+        if (causal) {
+            require(std::string_view(argv[4]) == "ROTC", "expected causal ROTC");
+            variants.push_back(&decoder);
+            for (auto kernel : {ops::MultiRow::ordered, ops::MultiRow::tensor, ops::MultiRow::compensated}) {
+                options.prompt_self = kernel;
+                extra.push_back(std::make_unique<Decoder>(model, options));
+                variants.push_back(extra.back().get());
+            }
+        }
         for (int i = 7; i < argc; ++i)
-            rolling(decoder, argv[i], std::stoi(argv[6]), std::stoi(argv[5]), argv[4], action, i-7);
+            rolling(decoder, argv[i], std::stoi(argv[6]), std::stoi(argv[5]),
+                    feedback ? "A" : argv[4], action, i-7, variants);
     } else if (action == "startup") {
         for (auto key : {"short-0","long-1"}) {
             const auto in = fixture_input(key, mode);
@@ -381,10 +413,11 @@ int main(int argc, char** argv) try {
     } else if (action == "audit") {
         require(argc >= 5, "supply prefix cases");
         for (int i = 4; i < argc; ++i) audit(decoder, prefix(argv[i], capacity));
-    } else if (action == "files" || action == "ordered-files") {
+    } else if (action == "files" || action == "ordered-files" || action == "ordered-self-files") {
         require(argc >= 5, "supply files");
         AudioProfile markers;
-        const auto midi = Path(action == "files" ? "build/m8/check.mid" : "build/m82/check.mid");
+        const auto midi = Path(action == "ordered-self-files" ? "build/m83/check.mid" :
+                               action == "files" ? "build/m8/check.mid" : "build/m82/check.mid");
         for (int i = 4; i < argc; ++i) {
             file(decoder, argv[i], i%2 ? &markers : nullptr, midi);
             file(decoder, argv[i], i%2 ? nullptr : &markers, midi);
