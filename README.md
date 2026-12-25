@@ -32,6 +32,8 @@ Use WAV, FLAC or MP3 at 16–96 kHz, mono or stereo. The launcher uses the Relea
 
 ## Performance
 
+[M8.4](benchmarks/native/m84.md) tested encoder matrix multiplication on the RTX 4050 Laptop GPU. In a paired replay, median INT8 inference fell from 26.62 ms to 25.56 ms with packed QKV and tuned cuBLASLt, then to 24.95 ms with custom CUTLASS fusion. Both plans matched all 720 token sequences. These options remain experimental and the CLI defaults are unchanged.
+
 [M8.3](benchmarks/native/m83.md) enabled compensated prompt self-attention for live preview and ordered tiling for offline transcription on the RTX 4050 Laptop GPU. Compensated attention reduced median INT8 inference from 27.71 to 24.27 ms on paired replays. Feeding its predictions back changed events in 20 of 720 intervals. Ordered tiling preserved every checked token. Other GPUs retain the reference prompt self-attention kernel.
 
 [M8.2](benchmarks/native/m82.md) measured 22.68× real time for offline transcription on an RTX 4050 Laptop GPU. The experimental live preview took 28.77 ms per update at the median. In short replays of recorded PCM with 100 ms lookahead, 95% of matched notes were ready within 192 ms of their labeled onset. Sustained endings and pedal changes were less accurate than offline.

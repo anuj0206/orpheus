@@ -85,8 +85,11 @@ def rolling(rows):
                        for r in group), "a tuned projection changed the native trajectory"
         saved = {i:dist(base[key(r)]["wall"]-r["wall"] for r in group if r["id"] == i)["median"]
                  for i in sorted(CLIPS)}
+        times = sorted(r["wall"] for r in group)
         yield dict(stage="rolling",trial=trial,samples=len(group),median_saved_by_clip=saved,
-                   wall_ms=dist(r["wall"] for r in group), within_50=sum(r["wall"] <= 50 for r in group),
+                   wall_ms=dist(times), p99_ms=round(times[(99*len(times)-1)//100],4),
+                   within_50=sum(t <= 50 for t in times),
+                   late_with_native=sum(r["wall"] > 50 and base[key(r)]["wall"] > 50 for r in group),
                    paired_saved_ms=dist(base[key(r)]["wall"]-r["wall"] for r in group),
                    differences=differences(group,base), **quality(group,100,13000,labels))
 
