@@ -36,7 +36,10 @@ def first_updates(rows, config, choices):
     audits = [r for r in rows if r.get("stage") == "audit"]
     times = [r for r in rows if r.get("stage") == "timing"]
     trials = sorted(set(r["trial"] for r in audits))
-    assert {"native","exact","plain","qkv"}.issubset(trials)
+    if config.get("paired"):
+        assert set(trials) == {"native","exact","plain","alternate-qkv"}
+    else:
+        assert {"native","exact","plain","qkv"}.issubset(trials)
     base = {(r["id"], r["iteration"]):r for r in times if r["trial"] == "native"}
     for name in trials:
         a = [r for r in audits if r["trial"] == name]
@@ -45,7 +48,7 @@ def first_updates(rows, config, choices):
         assert Counter((r["id"],r["iteration"]) for r in t) == Counter(
             (i,j) for i in CLIPS for j in range(config["live_repeats"]))
         assert all(r["ids"] == a[0]["ids"] for r in a)
-        if name in ("native", "exact"):
+        if name != "lt-gelu":
             assert all(r["embedding"]["exact"] and r["tokens_same"] and r["published_same"]
                        for r in a), f"{name} failed the first-update parity check"
         selected = {op:choices[op][i] for op,i in zip(SHAPES,a[0]["ids"],strict=True)}
@@ -76,7 +79,7 @@ def rolling(rows):
         for r in group:
             assert 0 <= r["complete"] <= len(r["tokens"]) <= r["steps"] <= r["scheduled"]
             assert r["scheduled"] % 4 == 0 and r["wall"] > 0
-        if trial == "exact":
+        if trial != "lt-gelu":
             assert all(all(r[field] == base[key(r)][field] for field in
                            ("tokens", "complete", "scheduled", "steps", "stop", "prompt_tokens"))
                        for r in group), "a tuned projection changed the native trajectory"
@@ -88,28 +91,57 @@ def rolling(rows):
                    differences=differences(group,base), **quality(group,100,13000,labels))
 
 
-def report(mode):
-    config, *rows = map(json.loads, (ROOT/f"{mode}.jsonl").read_text().splitlines())
+def paired_effects(rows):
+    assert {r["trial"] for r in rows} == {"native","plain","exact","alternate-qkv"}
+    groups = {trial:{key(r):r["wall"] for r in rows if r["trial"] == trial}
+              for trial in ("plain","exact","alternate-qkv")}
+    for effect, before, after in (("qkv","alternate-qkv","plain"), ("fusion","plain","exact")):
+        a, b = groups[before], groups[after]
+        assert len(a) == 720 and a.keys() == b.keys()
+        savings = [a[k]-b[k] for k in a]
+        yield dict(stage="effect", effect=effect, before=before, after=after, samples=len(a),
+                   paired_saved_ms=dist(savings), faster=sum(t > 0 for t in savings),
+                   median_saved_by_clip={i:dist(a[k]-b[k] for k in a if k[0] == i)["median"]
+                                         for i in sorted(CLIPS)})
+
+
+def report(mode, *, control=False, paired=False):
+    source = "without-cutlass" if control else "paired" if paired else mode
+    config, *rows = map(json.loads, (ROOT/f"{source}.jsonl").read_text().splitlines())
     assert config["precision"] == mode and config["source"] in CLIPS
-    yield config
     choices = projection_trials(rows,config)
+    config["cutlass"] = any(name.startswith("cutlass-") for name in choices["expand"])
+    if control:
+        assert mode == "int8" and not config["cutlass"], "rebuild without ORPHEUS_CUTLASS_INCLUDE"
+    if paired:
+        assert mode == "int8" and config["cutlass"]
+        config["paired"] = True
+    yield config
     for r in rows:
         if "op" in r:
             times = r.pop("ms")
             yield dict(stage="screen",**r,samples=len(times),warmups=3,gpu_ms=dist(times))
     yield from first_updates(rows,config,choices)
     if mode == "int8":
-        yield from rolling([r for r in rows if r.get("stage") == "rolling"])
+        updates = [r for r in rows if r.get("stage") == "rolling"]
+        yield from rolling(updates)
+        if paired:
+            yield from paired_effects(updates)
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("enable assertions")
     parser = argparse.ArgumentParser(description=__doc__)
+    capture = parser.add_mutually_exclusive_group()
+    capture.add_argument("--control",action="store_true",help="reduce the separate INT8 build without CUTLASS")
+    capture.add_argument("--paired",action="store_true",help="reduce the fixed-configuration INT8 comparison")
     for arg in ("revision","driver","power"):
         parser.add_argument("--"+arg, required=True)
     args = vars(parser.parse_args())
-    for mode in ("int8","bf16"):
-        for result in report(mode):
+    control = args.pop("control")
+    paired = args.pop("paired")
+    for mode in (("int8",) if control or paired else ("int8","bf16")):
+        for result in report(mode,control=control,paired=paired):
             result.setdefault("precision",mode)
             print(json.dumps(dict(args,**result),separators=(",",":"),allow_nan=False))

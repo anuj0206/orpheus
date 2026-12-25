@@ -331,6 +331,34 @@ struct Trial {
     Choice ids;
 };
 
+// Repeat the two close QKV choices from the RTX 4050 screen with the
+// other shapes fixed. Heuristic ordering can vary, so match the actual
+// configurations and fail explicitly when this experiment is unavailable.
+std::vector<Trial> paired_trials(const Study& study) {
+    auto find = [&](Op op, unsigned algo, unsigned tile, unsigned stages) {
+        const auto& s = *study.cases[int(op)];
+        for (int i=1; i<int(s.choices.size()); ++i) {
+            const auto& c = s.choices[i];
+            if (c.plan == &s.plain && !c.bytes() &&
+                c.config(CUBLASLT_ALGO_CONFIG_ID) == algo &&
+                c.config(CUBLASLT_ALGO_CONFIG_TILE_ID) == tile &&
+                c.config(CUBLASLT_ALGO_CONFIG_STAGES_ID) == stages &&
+                c.config(CUBLASLT_ALGO_CONFIG_SPLITK_NUM) == 1 &&
+                !c.config(CUBLASLT_ALGO_CONFIG_CTA_SWIZZLING) &&
+                !c.config(CUBLASLT_ALGO_CONFIG_CUSTOM_OPTION)) return i;
+        }
+        throw std::runtime_error("paired cuBLASLt configuration unavailable");
+    };
+    Choice plain{find(Op::qkv,21,15,12),find(Op::output,21,15,12),find(Op::expand,21,15,12),0};
+    auto alternate=plain, fused=plain;
+    alternate[0]=find(Op::qkv,5,20,0);
+    const auto& expansion=study.cases[int(Op::expand)]->choices;
+    const auto tile=std::ranges::find(expansion,"cutlass-64x128",&Candidate::name);
+    require(tile!=expansion.end(),"paired comparison requires CUTLASS");
+    fused[2]=int(tile-expansion.begin());
+    return {{"native",{}},{"plain",plain},{"alternate-qkv",alternate},{"exact",fused}};
+}
+
 void validate(Study& study, Decoder& decoder, const std::vector<Trial>& trials, const Input& in, int repeats) {
     const int size = int(trials.size());
     std::vector<Result> results(size);
@@ -414,10 +442,11 @@ void rolling(Study& study, Decoder& decoder, const std::vector<Trial>& trials,
 } // namespace
 
 int main(int argc,char** argv) try {
-    require(argc>=5,"usage: orpheus-gemm MODEL SCREEN_REPEATS LIVE_REPEATS [--rolling] ID ...");
+    require(argc>=5,"usage: orpheus-gemm MODEL SCREEN_REPEATS LIVE_REPEATS [--rolling|--paired] ID ...");
     int repeats=std::stoi(argv[2]), live=std::stoi(argv[3]);
     require(repeats>=3 && live>0,"invalid repeats");
-    const bool feedback=std::string_view(argv[4])=="--rolling";
+    const bool paired=std::string_view(argv[4])=="--paired";
+    const bool feedback=paired || std::string_view(argv[4])=="--rolling";
     const int first=feedback ? 5 : 4;
     require(argc>first,"missing fixture");
     Stream stream;
@@ -452,9 +481,10 @@ int main(int argc,char** argv) try {
                               {"qkv",{plain[0],0,0,0}}};
     if (winners[2].gelu) trials.push_back({"lt-gelu",{0,0,winners[2].gelu,0}});
     if (winners[2].cutlass) trials.push_back({"cutlass",{0,0,winners[2].cutlass,0}});
+    if (paired) trials=paired_trials(study);
     for (int i=first;i<argc;++i) validate(study,decoder,trials,Input(argv[i]),live);
     if (feedback) {
-        std::erase_if(trials,[](const Trial& t) {
+        if (!paired) std::erase_if(trials,[](const Trial& t) {
             return t.name!="native" && t.name!="exact" && t.name!="lt-gelu";
         });
         for (int i=first;i<argc;++i) rolling(study,decoder,trials,argv[i],i-first);
