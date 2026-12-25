@@ -92,22 +92,39 @@ void Encoder::run(Matrix<const float> features, Matrix<float> x, const Linear& l
         layer_norm(x, n.weight, n.bias, normalized, stream, probe.welford);
         to_bf16(normalized, input, stream);
     };
-    for (const auto& block : w.blocks) {
+    // The MLP scratch is free during attention. A combined projection
+    // can expose its three column slices directly to the strided kernels.
+    Matrix<BF> packed_qkv(large, {audio_rows, 3 * audio_width});
+    using Op = EncoderGemmProbe::Op;
+    for (int i = 0; i < int(w.blocks.size()); ++i) {
+        const auto& block = w.blocks[i];
+        auto trial = [&](Op op, Weight in, Matrix<BF> out) {
+            return probe.gemm && probe.gemm->run(op, i, in, out, stream);
+        };
         normalize(block.attention);
-        linear.project(block.query, input, q);
-        linear.project(block.key, input, k);
-        linear.project(block.value, input, v);
-        write_kv(k, v, keys, values, stream);
+        auto query = q;
+        if (trial(Op::qkv, input, packed_qkv)) {
+            query = packed_qkv.slice<1>(0, audio_width);
+            write_kv(packed_qkv.slice<1>(audio_width, audio_width),
+                     packed_qkv.slice<1>(2*audio_width, audio_width), keys, values, stream);
+        } else {
+            linear.project(block.query, input, q);
+            linear.project(block.key, input, k);
+            linear.project(block.value, input, v);
+            write_kv(k, v, keys, values, stream);
+        }
         // The cross mode is the general unmasked multi-query kernel.
-        attention(Attention::cross, q, keys, values, context, stream, nullptr, {}, {},
+        attention(Attention::cross, query, keys, values, context, stream, nullptr, {}, {},
                   probe.reverse_tiles ? Rounding::encoder_128 : Rounding::standard, probe.attention);
         if (&block == &w.blocks.front()) snapshot(trace, stream, "attention", context);
-        linear.project(block.out, context, q);
+        if (!trial(Op::output, context, q)) linear.project(block.out, context, q);
         rounded_add(x, q, x, stream);
         normalize(block.mlp);
-        linear.project(block.up, input, hidden);
-        gelu(hidden, hidden, stream);
-        linear.project(block.down, hidden, q);
+        if (!trial(Op::expand, input, hidden)) {
+            linear.project(block.up, input, hidden);
+            gelu(hidden, hidden, stream);
+        }
+        if (!trial(Op::contract, hidden, q)) linear.project(block.down, hidden, q);
         rounded_add(x, q, x, stream);
         snapshot(trace, stream, block.label, x);
     }

@@ -9,6 +9,8 @@
 #include <stop_token>
 #include <utility>
 
+namespace orpheus::ops { struct EncoderGemmProbe; }
+
 namespace orpheus::inference {
 // C1 uses just the largest C2 capacity. The KV allocation is always full-size.
 inline constexpr std::array graph_capacities{128, 256, 512, 1024, 2048, capacity};
@@ -36,6 +38,7 @@ struct DecoderOptions {
     ops::MultiRow encoder_attention = ops::MultiRow::reference;
     ops::MultiRow prompt_cross = ops::MultiRow::reference;
     ops::MultiRow prompt_self = ops::MultiRow::reference;
+    ops::EncoderGemmProbe* encoder_gemm{}; // Benchmark only, must outlive the decoder.
     // Production policies. Default-constructed options keep the diagnostic reference.
     static DecoderOptions offline_window(const DeviceProfile& device);
     static DecoderOptions live_preview(const DeviceProfile& device);

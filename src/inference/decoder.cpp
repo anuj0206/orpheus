@@ -275,7 +275,7 @@ struct Decoder::Impl {
         if (profile) profile->features.record(stream);
         input_stage->encoder.run(phase(), Matrix<float>(residuals, {audio, hidden}), linear, arena, stream,
                                  {}, {.convolved = profile ? &profile->convolved : nullptr,
-                                      .attention = options.encoder_attention});
+                                      .attention = options.encoder_attention, .gemm = options.encoder_gemm});
         if (profile) profile->encoded.record(stream);
         if (!readback.empty())
             check(cudaMemcpyAsync(readback.data(), residuals.data(), readback.size_bytes(),

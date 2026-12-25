@@ -3,12 +3,22 @@
 #include "ops/audio.hpp"
 
 namespace orpheus::ops {
+// Optional experiment on the encoder's dense operations. Return false to
+// run the normal path. A handled expansion must include the activation.
+struct EncoderGemmProbe {
+    enum class Op { qkv, output, expand, contract };
+    virtual bool run(Op op, int block, Matrix<const BF> input, Matrix<BF> output,
+                     const Stream& stream) = 0;
+    virtual ~EncoderGemmProbe() = default;
+};
+
 // Internal numerical diagnostics. Production always uses the empty configuration.
 struct EncoderProbe {
     bool reverse_tiles = false;
     bool welford = false;
     CudaEvent* convolved{};
     MultiRow attention = MultiRow::reference;
+    EncoderGemmProbe* gemm{};
 };
 
 // Views borrow the model. The caller owns one stream, cuBLAS and scratch.
