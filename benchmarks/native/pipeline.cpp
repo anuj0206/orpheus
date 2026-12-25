@@ -3,6 +3,8 @@
 #include "inference/window.hpp"
 #include "orpheus/transcription.hpp"
 #include <nlohmann/json.hpp>
+#include <cublasLt.h>
+#include <cufft.h>
 #ifdef ORPHEUS_PROFILE_DECODER
 #include <cuda_profiler_api.h>
 #include <nvtx3/nvToolsExt.h>
@@ -288,6 +290,85 @@ void audit(Decoder& decoder, const Input& in) {
                       {"audio_end", counts(10050+lookahead)}}.dump() << std::endl;
 }
 
+// Compare dispatch choices on one physical device. The candidate rows are
+// measurements only. They do not change how another GPU is dispatched.
+void hardware(const std::shared_ptr<const Model>& model, bool live, int repeats,
+              std::span<char*> fixtures, const LoadTimings& load, double context) {
+    using namespace ops;
+    const auto device = device_profile();
+    const auto& gpu = device.properties;
+    int driver{}, runtime{}, fft{};
+    check(cudaDriverGetVersion(&driver));
+    check(cudaRuntimeGetVersion(&runtime));
+    require(cufftGetVersion(&fft) == CUFFT_SUCCESS, "failed to query cuFFT");
+    auto policy = live ? DecoderOptions::live_preview : DecoderOptions::offline_window;
+    auto generic = device;
+    generic.properties.name[0] = 0;
+    auto base = policy(generic);
+    base.attention = base.resolve_attention(generic);
+    auto steps = base;
+    steps.attention->cross = AttentionConfig::ordered();
+    for (std::size_t i = 0; i < graph_capacities.size(); ++i)
+        if (graph_capacities[i] >= 256) steps.attention->self[i] = AttentionConfig::ordered();
+    auto multi = steps;
+    multi.encoder_attention = multi.prompt_cross = multi.prompt_self =
+        live ? MultiRow::compensated : MultiRow::ordered;
+    const auto production = policy(device);
+    const auto precision = precision_name(model->precision());
+    const auto step = production.resolve_attention(device);
+    std::cout << json{{"device",gpu.name},{"cc",device.compute_capability()},{"sms",gpu.multiProcessorCount},
+        {"warp",gpu.warpSize},{"threads_sm",gpu.maxThreadsPerMultiProcessor},
+        {"blocks_sm",gpu.maxBlocksPerMultiProcessor},{"regs_sm",gpu.regsPerMultiprocessor},
+        {"shared_sm",gpu.sharedMemPerMultiprocessor},{"shared_optin",gpu.sharedMemPerBlockOptin},
+        {"l2",gpu.l2CacheSize},{"bus_bits",gpu.memoryBusWidth},{"vram",device.total_bytes},
+        {"driver_api",driver},{"runtime",runtime},{"cublaslt",cublasLtGetVersion()},{"cufft",fft},
+        {"precision",precision},{"live",live},{"model",model->payload().size()},{"repeats",repeats},
+        {"context_ms",context},{"read_ms",load.read_ms},{"validate_ms",load.validate_ms},
+        {"upload_ms",load.upload_ms},{"ordered_step",step.cross.math==AttentionMath::ordered},
+        {"optimized_prompt",production.prompt_self!=MultiRow::reference}}.dump() << std::endl;
+    constexpr std::array names{"generic","steps","multi","production"};
+    std::vector<std::unique_ptr<Decoder>> decoders;
+    for (const auto& config : {base,steps,multi,production}) {
+        const auto start = Clock::now();
+        const auto& d = decoders.emplace_back(std::make_unique<Decoder>(model, config));
+        const auto setup = elapsed(start);
+        std::cout << json{{"plan",names[decoders.size()-1]},{"setup_ms",setup},
+            {"workspace",d->workspace_bytes()},{"graphs",d->prepared_graphs()},
+            {"tuned_gemm",d->uses_tuned_encoder()}}.dump() << std::endl;
+    }
+    AudioProfile markers;
+    int offset = 0;
+    for (const auto key : fixtures) {
+        auto in = live ? prefix("prefix-" + std::string(key) + "-100", capacity) : fixture_input(key, precision);
+        if (live) set_limit(in, 'A', 10050, 100);
+        std::vector<Result> reference;
+        for (auto& d : decoders) reference.push_back(run(*d, in).answer);
+        for (int i = 0; i < repeats; ++i) {
+            for (std::size_t j = 0; j < decoders.size(); ++j) {
+                auto k = (i+offset+j)%decoders.size();
+                auto& decoder = *decoders[k];
+                const auto plain = run(decoder, in);
+                const auto marked = run(decoder, in, &markers);
+                const auto& r = plain.answer;
+                require(r.stop != Stop::nonfinite && r.stop != Stop::context, "incomplete profile");
+                matching(reference[k], r);
+                matching(r, marked.answer);
+                const auto& ref = reference.front();
+                auto stages = split(markers);
+                stages["decode"] = marked.answer.decode_ms;
+                std::cout << json{{"plan",names[k]},{"case",key},{"iteration",i},{"stages",stages},
+                    {"wall",plain.wall_ms},{"steps",r.steps},{"scheduled",r.scheduled},
+                    {"prompt_tokens",in.prompt.size()},{"same_as_generic",r.tokens==ref.tokens &&
+                      r.complete==ref.complete && r.stop==ref.stop && r.scheduled==ref.scheduled},
+                    {"same_as_multi",r.tokens==reference[2].tokens && r.complete==reference[2].complete &&
+                      r.stop==reference[2].stop && r.scheduled==reference[2].scheduled}}.dump() << '\n';
+            }
+        }
+        ++offset;
+        std::cout << std::flush;
+    }
+}
+
 // Time the actual session, including host input work. Separate the push callbacks
 // from file read/conversion so the same wall time isn't charged to two stages.
 void file(Decoder& decoder, const Path& input, AudioProfile* markers, const Path& midi) {
@@ -346,7 +427,7 @@ void file(Decoder& decoder, const Path& input, AudioProfile* markers, const Path
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|ordered-files|ordered-self-files|audit|screen|profile|paced|capture|causal|feedback|gemm [args]");
+    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|ordered-files|ordered-self-files|audit|screen|profile|paced|capture|causal|feedback|gemm|hardware|production-trace [args]");
     const std::string policy(argv[2]), action(argv[3]);
     const bool causal = action == "causal";
     const bool feedback = action == "feedback";
@@ -357,6 +438,27 @@ int main(int argc, char** argv) try {
     LoadTimings timing;
     auto model = std::make_shared<Model>(Model::load(argv[1], &timing));
     const double loaded = elapsed(start);
+    if (action == "hardware") {
+        require(policy == "full" && argc >= 7, "expected full hardware live|offline repeats fixtures...");
+        const std::string_view kind(argv[4]);
+        const int repeats = std::stoi(argv[5]);
+        require((kind == "live" || kind == "offline") && repeats > 0, "invalid hardware profile");
+        hardware(model, kind == "live", repeats, {argv+6, std::size_t(argc-6)}, timing, context);
+        return 0;
+    }
+    if (action == "production-trace") {
+        require(policy == "full" && argc == 5, "expected full production-trace fixture");
+        const std::string key(argv[4]);
+        auto in = key.starts_with("prefix-") ? prefix(key, capacity) : fixture_input(key, precision_name(model->precision()));
+        if (in.live) {
+            require(key.ends_with("-100"), "expected a 100 ms prefix");
+            set_limit(in, 'A', 10050, 100);
+        }
+        const auto profile = device_profile();
+        Decoder active(model, in.live ? DecoderOptions::live_preview(profile) : DecoderOptions::offline_window(profile));
+        window(active, in, 1, true);
+        return 0;
+    }
     DecoderOptions options;
     options.audio_input = true;
     const bool gemm = action == "gemm";
