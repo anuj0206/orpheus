@@ -35,6 +35,7 @@ struct DecoderOptions {
     bool audio_input = false;
     ops::MultiRow encoder_attention = ops::MultiRow::reference;
     ops::MultiRow prompt_cross = ops::MultiRow::reference;
+    ops::MultiRow prompt_self = ops::MultiRow::reference;
     // Public file and window transcribers only. Keep preview and diagnostic defaults independent.
     static DecoderOptions offline_window(const DeviceProfile& device);
     AttentionPlan resolve_attention(const DeviceProfile& device) const;
@@ -125,6 +126,8 @@ struct Result {
 struct Trace {
     std::vector<float> blocks;
     std::vector<ops::BF> logits;
+    // Optional caller-owned [layers, prompt, 3*hidden] diagnostic destination.
+    std::span<ops::BF> prompt_qkv{};
 };
 
 // Reusable, single-caller workspace. Keep the model's device current.

@@ -286,19 +286,23 @@ struct Decoder::Impl {
     }
 
     void block(const Block& layer, Matrix<float> x, const int* position, std::size_t attention_capacity,
-               AttentionConfig self) {
+               AttentionConfig self, BF* snapshot) {
         const auto n = x.extent(0);
         Matrix<float> z(normalized, {n, hidden});
         Matrix<BF> temp(a, {n, hidden}), attended(b, {n, hidden});
         Matrix<BF> qkv(wide, {n, 3 * hidden});
         layer_norm(x, layer.self.weight, layer.self.bias, z, stream, options.welford);
         project(layer.qkv, z, qkv);
+        if (snapshot)
+            check(cudaMemcpyAsync(snapshot, qkv.data(), qkv.size() * sizeof(BF),
+                                  cudaMemcpyDeviceToHost, stream.get()));
         const auto length = position ? attention_capacity : n;
         auto k = layer.self_k.slice<1>(0, length), v = layer.self_v.slice<1>(0, length);
         write_kv(qkv.slice<1>(hidden, hidden), qkv.slice<1>(2 * hidden, hidden),
                  k, v, stream, position);
         attention(Attention::causal, qkv.slice<1>(0, hidden), k, v, attended, stream, position,
-                  self, attention_scratch, position ? options.step_rounding : Rounding::standard);
+                  self, attention_scratch, position ? options.step_rounding : Rounding::standard,
+                  options.prompt_self);
         linear.project(layer.out, attended, temp);
         residual(x, temp, x, stream);
 
@@ -337,7 +341,9 @@ struct Decoder::Impl {
         TensorView<const int, std::dynamic_extent> tokens(ids.span(), {scheduled ? capacity : prompt});
         embed(tokens, 0, table, positions, x, stream, position);
         for (std::size_t i = 0; i < layers; ++i) {
-            block(blocks[i], x, position, attention_capacity, self);
+            auto* snapshot = trace && !scheduled && !trace->prompt_qkv.empty()
+                ? trace->prompt_qkv.data() + i * 3 * x.size() : nullptr;
+            block(blocks[i], x, position, attention_capacity, self, snapshot);
             if (trace && !scheduled)
                 check(cudaMemcpyAsync(trace->blocks.data() + i * x.size(), x.data(),
                                       x.size() * sizeof(float), cudaMemcpyDeviceToHost, stream.get()));
@@ -430,7 +436,12 @@ struct Decoder::Impl {
         State host = start(prompt, r.budget, r.guard_repetition);
         const int limit = std::min(r.budget, sequence_limit - prompt);
         Result result{};
-        if (trace) *trace = {};
+        if (trace) {
+            if (!trace->prompt_qkv.empty() && trace->prompt_qkv.size() != layers * prompt * 3 * hidden)
+                throw std::invalid_argument("invalid prompt QKV trace size");
+            trace->blocks.clear();
+            trace->logits.clear();
+        }
         if (r.cancel.stop_requested()) {
             result.stop = Stop::cancelled;
             return result;

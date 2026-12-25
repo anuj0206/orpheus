@@ -12,6 +12,14 @@ struct Input {
     const BF *q, *k, *v;
     BF* out;
     int nq, nk, qr, kh, vh;
+
+    // Causal queries are the last nq positions of a valid nk-position cache.
+    // Clamp padded rows so every participating warp has a finite first score.
+    template<bool causal>
+    __device__ int visible(int row) const {
+        if constexpr (causal) return min(nk, nk - nq + row + 1);
+        return nk;
+    }
 };
 
 // One thread per output row, using ordinary FP32 operations throughout.
@@ -98,24 +106,29 @@ __device__ void ordered_reduce(float (&s)[4][256], float (&a)[4]) {
     __syncthreads();
 }
 
+union Staging {
+    float key[width][tile+1];
+    float partial[4][256];
+};
+
+template<bool causal>
 __global__ void ordered_rows(Input x) {
-    __shared__ float scores[4][1500];
-    __shared__ union {
-        float key[width][tile+1];
-        float partial[4][256];
-    } sm;
+    extern __shared__ float scores[];
+    __shared__ Staging sm;
     const int t = threadIdx.x, h = blockIdx.y, start = 4*blockIdx.x;
     const int r = t/width, col = t%width;
+    const int end = x.visible<causal>(start+3);
+    const int limit = x.visible<causal>(start+r);
     float query[width];
     #pragma unroll
     for (int i = 0; i < width; ++i)
         query[i] = start+r < x.nq ? float(x.q[(start+r)*x.qr + h*width+i]) : 0.f;
-    for (int base = 0; base < x.nk; base += tile) {
+    for (int base = 0; base < end; base += tile) {
         // Transpose a tile once. Adjacent threads now own adjacent scores.
         #pragma unroll
         for (int i = 0; i < tile; i += 4) {
             const int pos = base+i+r;
-            sm.key[col][i+r] = pos < x.nk ? float(x.k[h*x.kh + pos*width + col]) : 0.f;
+            sm.key[col][i+r] = pos < end ? float(x.k[h*x.kh + pos*width + col]) : 0.f;
         }
         __syncthreads();
         float a[32];
@@ -127,32 +140,33 @@ __global__ void ordered_rows(Input x) {
             #pragma unroll
             for (int i = 0; i < step; ++i) a[i] += a[i+step];
         }
-        if (base+col < x.nk) scores[r][base+col] = a[0]*0.125f;
+        if (base+col < end)
+            scores[r*x.nk+base+col] = base+col < limit ? a[0]*0.125f : -CUDART_INF_F;
         __syncthreads();
     }
     float peak[4], total[4]{};
     #pragma unroll
     for (int i = 0; i < 4; ++i) peak[i] = -CUDART_INF_F;
-    for (int j = t; j < x.nk; j += 256) {
+    for (int j = t; j < end; j += 256) {
         #pragma unroll
-        for (int i = 0; i < 4; ++i) peak[i] = fmaxf(peak[i],scores[i][j]);
+        for (int i = 0; i < 4; ++i) peak[i] = fmaxf(peak[i],scores[i*x.nk+j]);
     }
     ordered_reduce<true>(sm.partial,peak);
-    for (int j = t; j < x.nk; j += 256) {
+    for (int j = t; j < end; j += 256) {
         #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            const float p = expf(scores[i][j]-peak[i]);
-            scores[i][j] = p;
+            const float p = expf(scores[i*x.nk+j]-peak[i]);
+            scores[i*x.nk+j] = p;
             total[i] += p;
         }
     }
     ordered_reduce<false>(sm.partial,total);
     float sums[4]{};
     #pragma unroll 4
-    for (int j = r; j < x.nk; j += 4) {
+    for (int j = r; j < end; j += 4) {
         const float v = float(x.v[h*x.vh + j*width + col]);
         #pragma unroll
-        for (int i = 0; i < 4; ++i) sums[i] += scores[i][j]*v;
+        for (int i = 0; i < 4; ++i) sums[i] += scores[i*x.nk+j]*v;
     }
     #pragma unroll
     for (int i = 0; i < 4; ++i) sm.partial[i][t] = sums[i];
@@ -196,7 +210,7 @@ __device__ __forceinline__ U pair(float a, float b) {
 }
 #endif
 
-template<bool compensate>
+template<bool compensate, bool causal>
 __global__ void tensor_attention(Input x) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     constexpr int pitch = width + 8; // rotate the eight 16-byte groups across banks
@@ -217,14 +231,17 @@ __global__ void tensor_attention(Input x) {
     }
     Fragment out[8]{};
     float peak[2] = {-CUDART_INF_F, -CUDART_INF_F}, mass[2]{};
-    for (int base = 0; base < x.nk; base += tile) {
+    // Skip tiles wholly in the future. In boundary tiles mask each fragment
+    // before the online maximum, including when the suffix is not tile-aligned.
+    const int end = x.visible<causal>((blockIdx.x+1)*rows-1);
+    for (int base = 0; base < end; base += tile) {
         #pragma unroll
         for (int u = 0; u < tile*8; u += 128) {
             const int j = (t+u)/8, d = t%8*8;
             const int index = (base+j)*width+d;
-            *reinterpret_cast<uint4*>(k+j*pitch+d) = base+j < x.nk ?
+            *reinterpret_cast<uint4*>(k+j*pitch+d) = base+j < end ?
                 *reinterpret_cast<const uint4*>(x.k+h*x.kh+index) : uint4{};
-            *reinterpret_cast<uint4*>(v+j*pitch+d) = base+j < x.nk ?
+            *reinterpret_cast<uint4*>(v+j*pitch+d) = base+j < end ?
                 *reinterpret_cast<const uint4*>(x.v+h*x.vh+index) : uint4{};
         }
         __syncthreads();
@@ -245,7 +262,7 @@ __global__ void tensor_attention(Input x) {
                 #pragma unroll
                 for (int i = 0; i < 2; ++i) {
                     float& a = s[j].z[r][i];
-                    a = base + j*8 + col+i < x.nk ? a*0.125f : -CUDART_INF_F;
+                    a = base + j*8 + col+i < x.visible<causal>(row+8*r) ? a*0.125f : -CUDART_INF_F;
                     next = fmaxf(next, a);
                 }
             }
@@ -322,22 +339,37 @@ __global__ void tensor_attention(Input x) {
 }
 } // namespace
 
-void tiled_attention(MultiRow mode, Matrix<const BF> q, Cache<const BF> keys,
+bool try_tiled_attention(MultiRow mode, bool causal, Matrix<const BF> q, Cache<const BF> keys,
                      Cache<const BF> values, Matrix<BF> out, const Stream& stream) {
     const Input x{q.data(),keys.data(),values.data(),out.data(),int(q.extent(0)),int(keys.extent(1)),
                   int(q.stride(0)),int(keys.stride(0)),int(values.stride(0))};
     const dim3 grid((x.nq + rows-1)/rows, 12);
     if (mode == MultiRow::ordered) {
-        ordered_rows<<<dim3((x.nq+3)/4,12),256,0,stream.get()>>>(x);
+        auto kernel = causal ? ordered_rows<true> : ordered_rows<false>;
+        const int bytes = 4*x.nk*sizeof(float);
+        // Long prompts can require more than 48 KiB per block. Keep the
+        // reference path on devices without enough opt-in shared memory.
+        if (bytes + sizeof(Staging) > 48*1024) {
+            int device{}, available{};
+            check(cudaGetDevice(&device));
+            check(cudaDeviceGetAttribute(&available, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+            const int limit = available - int(sizeof(Staging));
+            if (bytes > limit) return false;
+            check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
+        }
+        kernel<<<dim3((x.nq+3)/4,12),256,bytes,stream.get()>>>(x);
     } else if (mode == MultiRow::simt) {
         simt_attention<<<grid,rows,0,stream.get()>>>(x);
     } else {
         cudaFuncAttributes attr{};
-        check(cudaFuncGetAttributes(&attr, tensor_attention<false>));
+        auto kernel = mode == MultiRow::tensor
+            ? (causal ? tensor_attention<false,true> : tensor_attention<false,false>)
+            : (causal ? tensor_attention<true,true> : tensor_attention<true,false>);
+        check(cudaFuncGetAttributes(&attr, kernel));
         require(attr.binaryVersion >= 80 && attr.ptxVersion >= 80, "BF16 MMA needs an SM80+ build and GPU");
-        if (mode == MultiRow::tensor) tensor_attention<false><<<grid,128,0,stream.get()>>>(x);
-        else tensor_attention<true><<<grid,128,0,stream.get()>>>(x);
+        kernel<<<grid,128,0,stream.get()>>>(x);
     }
     check(cudaGetLastError());
+    return true;
 }
 } // namespace orpheus::ops::detail

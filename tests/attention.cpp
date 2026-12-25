@@ -267,6 +267,29 @@ int main(int argc, char** argv) try {
     read(prompt);
     for (int i = 0; i < prompt * channels; ++i) REQUIRE(float(result[i]) == float(prefill[i]));
 
+    // Include partial tiles, suffixes whose causal diagonal crosses a tile
+    // boundary, and the ordered kernel's opt-in shared memory threshold.
+    for (const auto [n, m] : {std::pair{2,2}, {15,15}, {63,63}, {64,64}, {65,65},
+                              {129,67}, {257,257}, {439,439}, {1501,17}, {2032,4},
+                              {2033,5}, {4096,67}}) {
+        auto query = q.slice<0>(n-m, m), dest = out.slice<0>(0, m);
+        auto kc = keys.slice<1>(0, n), vc = values.slice<1>(0, n);
+        attention(Attention::causal, query, kc, vc, dest, stream);
+        read(m);
+        const auto native = result;
+        for (auto mode : {MultiRow::ordered, MultiRow::tensor, MultiRow::compensated}) {
+            if (mode != MultiRow::ordered && !device_profile().native_bf16()) continue;
+            poison(y);
+            attention(Attention::causal, query, kc, vc, dest, stream, nullptr, {}, {},
+                      Rounding::standard, mode);
+            read(m);
+            if (mode == MultiRow::ordered)
+                REQUIRE(!std::memcmp(result.data(), native.data(), m*channels*sizeof(BF)));
+            for (int i = 0; i < m; ++i)
+                ref.verify(n-m+i, n-m+i+1, result.data()+i*channels, 1, mode == MultiRow::tensor);
+        }
+    }
+
     for (int i = 0; i < std::size(variants); ++i)
         attention(Attention::causal, q.slice<0>(prompt - 1, 1), keys, values, out.slice<0>(i, 1),
                   stream, index.data(), variants[i], scratch.span());
