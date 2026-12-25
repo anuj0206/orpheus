@@ -17,14 +17,17 @@ int main() try {
     DecoderOptions config;
     REQUIRE(config.encoder_attention == MultiRow::reference && config.prompt_cross == MultiRow::reference);
     REQUIRE(config.prompt_self == MultiRow::reference);
+    REQUIRE(!config.tuned_encoder);
     auto check_audio = [&](MultiRow expected, MultiRow live_self) {
         const auto options = DecoderOptions::offline_window(device);
         REQUIRE(options.audio_input && options.encoder_attention == expected && options.prompt_cross == expected);
         REQUIRE(options.prompt_self == expected);
+        REQUIRE(!options.tuned_encoder);
         const auto preview = DecoderOptions::live_preview(device);
         const auto kernel = device.native_bf16() ? MultiRow::compensated : MultiRow::reference;
         REQUIRE(preview.audio_input && preview.encoder_attention == kernel && preview.prompt_cross == kernel);
         REQUIRE(preview.prompt_self == live_self);
+        REQUIRE(preview.tuned_encoder == (live_self == MultiRow::compensated));
     };
     check_audio(MultiRow::ordered, MultiRow::compensated);
     REQUIRE(config.selection == SelectionMath::aria);

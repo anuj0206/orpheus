@@ -1,6 +1,7 @@
 #include "check.hpp"
 #include "decoder_fixture.hpp"
 #include "ops/encoder.hpp"
+#include <cstring>
 #include <iostream>
 #include <set>
 
@@ -12,6 +13,8 @@ int main(int argc, char** argv) try {
     REQUIRE(argc == 3);
     const auto model = Model::load(argv[2]);
     Encoder encoder(model);
+    const auto live = DecoderOptions::live_preview(device_profile());
+    auto tuned = live.tuned_encoder ? make_tuned_encoder_gemm(model) : nullptr;
     DeviceBuffer<float> output(audio_rows * audio_width);
     Stream stream;
     Frontend frontend(stream);
@@ -68,8 +71,25 @@ int main(int argc, char** argv) try {
         scratch.reserve<std::byte>(Linear::workspace_bytes, 256);
         encoder.run(mel, Matrix<float>(output.span(), {audio_rows, audio_width}), linear, scratch, stream, compare);
         REQUIRE(seen.size() == 16);
+        if (tuned) {
+            // Compare the live encoder on identical mel frames, including silence.
+            auto render = [&](EncoderGemm* plan) {
+                scratch.rewind();
+                scratch.reserve<std::byte>(Linear::workspace_bytes, 256);
+                encoder.run(mel, Matrix<float>(output.span(), {audio_rows, audio_width}),
+                            linear, scratch, stream, {}, {.attention = live.encoder_attention, .gemm = plan});
+                std::vector<float> values(output.size());
+                output.download(values, stream);
+                stream.synchronize();
+                return values;
+            };
+            const auto reference = render(nullptr);
+            const auto actual = render(tuned.get());
+            REQUIRE(std::memcmp(reference.data(), actual.data(), actual.size()*sizeof(float)) == 0);
+        }
     }
-    std::cout << "tables=" << frontend.table_bytes() << " peak=" << scratch.peak_bytes() << '\n';
+    std::cout << "tables=" << frontend.table_bytes() << " peak=" << scratch.peak_bytes()
+              << " tuned=" << bool(tuned) << '\n';
     REQUIRE(passed);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

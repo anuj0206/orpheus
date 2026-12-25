@@ -143,7 +143,10 @@ DecoderOptions DecoderOptions::live_preview(const DeviceProfile& device) {
         config.encoder_attention = MultiRow::compensated;
         config.prompt_cross = MultiRow::compensated;
     }
-    if (tested_4050_laptop(device)) config.prompt_self = MultiRow::compensated;
+    if (tested_4050_laptop(device)) {
+        config.prompt_self = MultiRow::compensated;
+        config.tuned_encoder = true;
+    }
     return config;
 }
 
@@ -188,7 +191,10 @@ struct Decoder::Impl {
     struct Audio {
         Frontend frontend;
         Encoder encoder;
-        Audio(const Stream& stream, const Model& model) : frontend(stream), encoder(model) {}
+        std::unique_ptr<EncoderGemm> tuned;
+        Audio(const Stream& stream, const Model& model, const DecoderOptions& config)
+            : frontend(stream), encoder(model),
+              tuned(config.tuned_encoder && !config.encoder_gemm ? make_tuned_encoder_gemm(model) : nullptr) {}
         std::size_t bytes() const {
             constexpr auto prefix = Linear::workspace_bytes + (audio * hidden + feature_count) * sizeof(float);
             static_assert(prefix % 256 == 0 && audio <= capacity);
@@ -222,7 +228,7 @@ struct Decoder::Impl {
 
     Impl(std::shared_ptr<const Model> owner, DecoderOptions config, const DeviceProfile& device)
         : model(std::move(owner)), attention_plan(config.resolve_attention(device)),
-          input_stage(config.audio_input ? std::make_unique<Audio>(stream, *model) : nullptr),
+          input_stage(config.audio_input ? std::make_unique<Audio>(stream, *model, config) : nullptr),
           arena(std::max(arena_bytes(attention_plan), input_stage ? input_stage->bytes() : std::size_t(0))),
           options(config) {
         if (const auto count = attention_plan.scratch_floats())
@@ -275,7 +281,8 @@ struct Decoder::Impl {
         if (profile) profile->features.record(stream);
         input_stage->encoder.run(phase(), Matrix<float>(residuals, {audio, hidden}), linear, arena, stream,
                                  {}, {.convolved = profile ? &profile->convolved : nullptr,
-                                      .attention = options.encoder_attention, .gemm = options.encoder_gemm});
+                                      .attention = options.encoder_attention,
+                                      .gemm = options.encoder_gemm ? options.encoder_gemm : input_stage->tuned.get()});
         if (profile) profile->encoded.record(stream);
         if (!readback.empty())
             check(cudaMemcpyAsync(readback.data(), residuals.data(), readback.size_bytes(),
@@ -598,6 +605,10 @@ Result Decoder::generate_audio(const Request& r, std::span<const float> pcm, std
         !std::ranges::all_of(pcm, [](float x) { return std::isfinite(x); }))
         throw std::invalid_argument("invalid PCM or embedding buffer");
     return impl_->run(r, nullptr, {}, pcm, readback);
+}
+
+bool Decoder::uses_tuned_encoder() const {
+    return impl_->input_stage && impl_->input_stage->tuned;
 }
 
 std::size_t Decoder::workspace_bytes() const {

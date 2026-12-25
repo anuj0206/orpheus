@@ -209,6 +209,12 @@ void rolling(Decoder& decoder, const std::string& id, int lookahead, int count,
             const auto& p = passes[j];
             const auto& r = p.answer;
             require(r.stop != Stop::nonfinite && r.stop != Stop::context, "unexpected decoder failure");
+            if (action == "gemm" && j) {
+                const auto& ref = passes.front().answer;
+                matching(ref, r);
+                require(ref.scheduled == r.scheduled && ref.complete == r.complete &&
+                        ref.steps == r.steps && ref.polls == r.polls, "GEMM replay diverged");
+            }
             auto row = p.describe();
             row.update({{"id",id},{"end",end},{"lookahead",lookahead},{"rule",rules.substr(j,1)},
                         {"prompt_tokens",prompt_size},{"limited",r.preview_limited},
@@ -340,7 +346,7 @@ void file(Decoder& decoder, const Path& input, AudioProfile* markers, const Path
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|ordered-files|ordered-self-files|audit|screen|profile|paced|capture|causal|feedback [args]");
+    require(argc >= 4, "usage: orpheus-pipeline MODEL full|lazy|eager startup|bench|trace|files|ordered-files|ordered-self-files|audit|screen|profile|paced|capture|causal|feedback|gemm [args]");
     const std::string policy(argv[2]), action(argv[3]);
     const bool causal = action == "causal";
     const bool feedback = action == "feedback";
@@ -353,7 +359,8 @@ int main(int argc, char** argv) try {
     const double loaded = elapsed(start);
     DecoderOptions options;
     options.audio_input = true;
-    const bool updates = causal || feedback || action == "screen" || action == "frozen" || action == "profile" ||
+    const bool gemm = action == "gemm";
+    const bool updates = causal || feedback || gemm || action == "screen" || action == "frozen" || action == "profile" ||
                          action == "capture" || action == "paced";
     if (updates) {
         require(argc >= 8, "expected rules, updates, lookahead and recording IDs");
@@ -361,6 +368,11 @@ int main(int argc, char** argv) try {
     }
     if (action == "ordered-files" || action == "ordered-self-files")
         options = DecoderOptions::offline_window(device_profile());
+    if (gemm) {
+        require(policy == "full" && std::string_view(argv[4]) == "RG", "expected full gemm RG");
+        options = DecoderOptions::live_preview(device_profile());
+        options.tuned_encoder = false;
+    }
     // Keep the M8.2 offline baseline distinct after M8.3 adoption.
     if (action == "ordered-files") options.prompt_self = ops::MultiRow::reference;
     if (action == "ordered-self-files") options.prompt_self = ops::MultiRow::ordered;
@@ -393,6 +405,13 @@ int main(int argc, char** argv) try {
         require(!trace || (argc == 8 && std::string(argv[5]) == "1"), "capture one update");
         std::vector<std::unique_ptr<Decoder>> extra;
         std::vector<Decoder*> variants;
+        if (gemm) {
+            extra.push_back(std::make_unique<Decoder>(model, DecoderOptions::live_preview(device_profile())));
+            require(!decoder.uses_tuned_encoder() && extra.back()->uses_tuned_encoder(),
+                    "tuned encoder unavailable on this configuration");
+            require(decoder.workspace_bytes() == extra.back()->workspace_bytes(), "GEMM workspace changed");
+            variants = {&decoder, extra.back().get()};
+        }
         if (causal) {
             require(std::string_view(argv[4]) == "ROTC", "expected causal ROTC");
             variants.push_back(&decoder);

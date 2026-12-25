@@ -22,7 +22,7 @@ void cutlass_gelu(int id, const void* x, const void* w, void* y, cudaStream_t st
 #endif
 
 namespace {
-using Op = EncoderGemmProbe::Op;
+using Op = EncoderGemm::Op;
 using Clock = std::chrono::steady_clock;
 constexpr int rows = audio_rows, width = audio_width, layers = 6;
 constexpr std::size_t plane = rows*width, square = width*width, max_bytes = 32*1024*1024;
@@ -134,7 +134,7 @@ struct Shape {
 
 // One resident experimental plan. The normal model still owns the separate
 // Q/K/V tensors. Pack copies once, outside all steady-state measurements.
-struct Study : EncoderGemmProbe {
+struct Study : EncoderGemm {
     Handle<cublasLtHandle_t,cublasLtDestroy> handle;
     DeviceBuffer<std::byte> space{max_bytes};
     DeviceBuffer<BF> packed{layers*3*square};
@@ -455,6 +455,7 @@ int main(int argc,char** argv) try {
     Study study(*model,stream);
     const double setup=elapsed(begin);
     auto options=DecoderOptions::live_preview(device_profile());
+    options.tuned_encoder = false; // Pin the original M8.3 baseline for this sweep.
     options.encoder_gemm=&study;
     Decoder decoder(model,options);
     DeviceBuffer<std::byte> workspace(Linear::workspace_bytes);

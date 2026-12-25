@@ -9,7 +9,7 @@
 #include <stop_token>
 #include <utility>
 
-namespace orpheus::ops { struct EncoderGemmProbe; }
+namespace orpheus::ops { struct EncoderGemm; }
 
 namespace orpheus::inference {
 // C1 uses just the largest C2 capacity. The KV allocation is always full-size.
@@ -38,7 +38,8 @@ struct DecoderOptions {
     ops::MultiRow encoder_attention = ops::MultiRow::reference;
     ops::MultiRow prompt_cross = ops::MultiRow::reference;
     ops::MultiRow prompt_self = ops::MultiRow::reference;
-    ops::EncoderGemmProbe* encoder_gemm{}; // Benchmark only, must outlive the decoder.
+    bool tuned_encoder = false;
+    ops::EncoderGemm* encoder_gemm{}; // Benchmark override, must outlive the decoder.
     // Production policies. Default-constructed options keep the diagnostic reference.
     static DecoderOptions offline_window(const DeviceProfile& device);
     static DecoderOptions live_preview(const DeviceProfile& device);
@@ -141,6 +142,7 @@ public:
     ~Decoder();
     void warmup(); // Prepare any remaining graphs between requests.
     std::size_t prepared_graphs() const;
+    bool uses_tuned_encoder() const;
     // Diagnostic replay forces the first forced.size() choices, then resumes normal selection.
     Result generate(const Request& request, Trace* trace = nullptr,
                     std::span<const int> forced = {});

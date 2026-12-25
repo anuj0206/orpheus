@@ -47,6 +47,7 @@ add_library(orpheus STATIC
     src/ops/linear.cpp
     src/ops/audio.cpp
     src/ops/encoder.cpp
+    src/ops/encoder_gemm.cpp
     src/cuda/kernels/encoder.cu
     src/cuda/kernels/frontend.cu
     src/inference/policy.cpp
@@ -68,7 +69,7 @@ add_library(orpheus STATIC
     src/cuda/kernels/projection.cu)
 target_include_directories(orpheus PUBLIC include PRIVATE src ${miniaudio_SOURCE_DIR})
 target_compile_features(orpheus PUBLIC cxx_std_20)
-target_link_libraries(orpheus PRIVATE CUDA::cudart CUDA::cublas CUDA::cufft orpheus-format)
+target_link_libraries(orpheus PRIVATE CUDA::cudart CUDA::cublas CUDA::cublasLt CUDA::cufft orpheus-format)
 
 function(orpheus_program target source)
     add_executable(${target} ${source})
