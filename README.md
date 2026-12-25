@@ -32,6 +32,8 @@ Use WAV, FLAC or MP3 at 16–96 kHz, mono or stereo. The launcher uses the Relea
 
 ## Performance
 
+[M8.3](benchmarks/native/m83.md) tested three prompt self-attention kernels. Compensated Tensor Core attention reduced median INT8 inference from 27.71 to 24.27 ms on paired replays. Feeding its predictions back changed events in 20 of 720 intervals. Ordered tiling preserved every checked token. All three remain opt-in for benchmarking.
+
 [M8.2](benchmarks/native/m82.md) measured 22.68× real time for offline transcription on an RTX 4050 Laptop GPU. The experimental live preview took 28.77 ms per update at the median. In short replays of recorded PCM with 100 ms lookahead, 95% of matched notes were ready within 192 ms of their labeled onset. Sustained endings and pedal changes were less accurate than offline.
 
 The [M8.0 pipeline profile](benchmarks/native/m8.md) measured 21.93× real time on 12 recordings with a resident INT8 model on an RTX 4050 Laptop GPU. An isolated 50 ms update took 139 ms at the median before adding audio lookahead or queueing. Encoder attention and prompt processing account for most of the cost of a short update.
