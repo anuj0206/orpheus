@@ -32,6 +32,8 @@ Use WAV, FLAC or MP3 at 16–96 kHz, mono or stereo. The launcher uses the Relea
 
 ## Performance
 
+The [GPU portability audit](benchmarks/native/hardware.md) compares the generic fallback and device-specific optimizations on the same GPU. It includes a reusable profiling command, kernel resource measurements and a proposal for tuning across NVIDIA GPUs.
+
 [M8.4](benchmarks/native/m84.md) enabled packed QKV and tuned cuBLASLt for live preview on the tested RTX 4050 Laptop GPU and library version. Median INT8 inference fell from 24.32 to 23.14 ms on paired replay. All 720 updates matched the previous tokens and completed within 50 ms. CUTLASS fusion remains experimental.
 
 [M8.3](benchmarks/native/m83.md) enabled compensated prompt self-attention for live preview and ordered tiling for offline transcription on the RTX 4050 Laptop GPU. Compensated attention reduced median INT8 inference from 27.71 to 24.27 ms on paired replays. Feeding its predictions back changed events in 20 of 720 intervals. Ordered tiling preserved every checked token. Other GPUs retain the reference prompt self-attention kernel.
