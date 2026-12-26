@@ -1,27 +1,25 @@
 #pragma once
 
-#include "session/live.hpp"
 #include <algorithm>
-#include <array>
 #include <atomic>
-#include <cmath>
 #include <csignal>
-#include <iomanip>
 #include <iostream>
-#include <sstream>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <conio.h>
 #include <io.h>
 #else
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 
 namespace terminal {
-using namespace orpheus;
 inline std::atomic<bool> interrupted{};
 static_assert(std::atomic<bool>::is_always_lock_free);
 #ifdef _WIN32
@@ -32,26 +30,60 @@ inline BOOL WINAPI interrupt(DWORD code) {
 }
 #endif
 
+struct Size {
+    int width = 80, height = 24;
+    bool operator==(const Size&) const = default;
+};
+enum class Key { none, toggle, quit, save, wav, up, down, home, end, interrupt };
+
+inline bool tty() {
+#ifdef _WIN32
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) &&
+           GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode);
+#else
+    return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+#endif
+}
+
 class Console {
 #ifdef _WIN32
     HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD old_mode{};
-    bool keyboard = _isatty(_fileno(stdin)) != 0;
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD old_mode{}, old_input{};
+    UINT old_cp{};
+    bool pressed[256]{};
 #else
     using Handler = void(*)(int);
     Handler previous{};
+    termios original{};
 #endif
-    bool screen{};
+    bool screen{}, keyboard{};
+    Size previous_size{};
+    std::vector<std::string> previous_lines;
 public:
     explicit Console(bool events) {
+        interrupted = false;
 #ifdef _WIN32
         if (!SetConsoleCtrlHandler(interrupt, TRUE))
             throw std::runtime_error("cannot install Ctrl+C handler");
         screen = !events && GetConsoleMode(output, &old_mode) &&
             SetConsoleMode(output, old_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        if (screen) {
+            old_cp = GetConsoleOutputCP();
+            SetConsoleOutputCP(CP_UTF8);
+        }
+        keyboard = GetConsoleMode(input, &old_input) &&
+            SetConsoleMode(input, (old_input | ENABLE_EXTENDED_FLAGS) &
+                           ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_QUICK_EDIT_MODE));
 #else
         previous = std::signal(SIGINT, [](int) { interrupted.store(true); });
         screen = !events && isatty(STDOUT_FILENO);
+        if (tcgetattr(STDIN_FILENO, &original) == 0) {
+            auto raw = original;
+            raw.c_lflag &= ~(ICANON | ECHO);
+            keyboard = tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0;
+        }
 #endif
         if (screen) std::cout << "\033[?1049h\033[?25l\033[2J" << std::flush;
     }
@@ -59,120 +91,97 @@ public:
     ~Console() {
         if (screen) std::cout << "\033[0m\033[?25h\033[?1049l" << std::flush;
 #ifdef _WIN32
-        if (screen) SetConsoleMode(output, old_mode);
+        if (screen) {
+            SetConsoleOutputCP(old_cp);
+            SetConsoleMode(output, old_mode);
+        }
+        if (keyboard) SetConsoleMode(input, old_input);
         SetConsoleCtrlHandler(interrupt, FALSE);
 #else
+        if (keyboard) tcsetattr(STDIN_FILENO, TCSANOW, &original);
         std::signal(SIGINT, previous);
 #endif
     }
     bool dashboard() const { return screen; }
-    bool stop() const {
+    bool interactive() const { return screen && keyboard; }
+
+    Size size() const {
 #ifdef _WIN32
-        while (keyboard && _kbhit()) {
-            const int c = _getch();
-            if (c == 'q' || c == 'Q' || c == '\r') interrupted.store(true);
-        }
+        CONSOLE_SCREEN_BUFFER_INFO info{};
+        if (GetConsoleScreenBufferInfo(output, &info))
+            return {info.srWindow.Right-info.srWindow.Left+1, info.srWindow.Bottom-info.srWindow.Top+1};
+#else
+        winsize ws{};
+        if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col && ws.ws_row)
+            return {ws.ws_col, ws.ws_row};
 #endif
-        return interrupted.load();
+        return {};
     }
-};
 
-inline std::string pitch(int n) {
-    constexpr const char* names[]{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-    return std::string(names[n%12]) + std::to_string(n/12-1);
-}
-
-inline std::string bar(float level, int width) {
-    const auto n = int(std::round(std::clamp(level,0.f,1.f)*width));
-    return "\033[36m"+std::string(n,'#')+"\033[90m"+std::string(width-n,'-')+"\033[0m";
-}
-
-struct Display {
-    bool dashboard;
-    int lookahead;
-    std::string source;
-    std::array<int,128> velocity{};
-    bool pedal{};
-    std::int64_t notes{}, updates{}, coalesced{}, truncated{}, calls{};
-    double inference_total{}, slowest{};
-    std::string recent = "Listening";
-    Display(bool dashboard, int lookahead, std::string source) :
-        dashboard(dashboard), lookahead(lookahead), source(std::move(source)) {
-        velocity.fill(-1);
-        for (auto& c : this->source) if (static_cast<unsigned char>(c) < 32) c = ' ';
+    // Write only changed rows, in one flush. Never scroll the alternate screen.
+    void draw(Size dimensions, std::vector<std::string> lines) {
+        std::string frame;
+        if (dimensions != previous_size || lines.size() != previous_lines.size()) {
+            previous_lines.clear();
+            frame = "\033[2J";
+        }
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            if (i < previous_lines.size() && previous_lines[i] == lines[i]) continue;
+            frame += "\033[" + std::to_string(i+1) + ";1H" + lines[i] + "\033[0m";
+        }
+        if (!frame.empty()) std::cout << frame << std::flush;
+        previous_size = dimensions;
+        previous_lines = std::move(lines);
     }
-    void event(const Event& e) {
-        using Kind = TimedEvent::Kind;
-        const auto& v = e.value;
-        std::ostringstream line;
-        line << std::fixed << std::setprecision(3) << v.sample/double(sample_rate) << "s  ";
-        if (v.kind == Kind::note_on) {
-            ++notes;
-            velocity[v.pitch] = v.velocity;
-            line << "ON     " << pitch(v.pitch) << "  velocity " << v.velocity;
-        } else if (v.kind == Kind::note_end) {
-            velocity[v.pitch] = -1;
-            line << "END    " << pitch(v.pitch);
-        } else {
-            pedal = v.kind == Kind::pedal_down;
-            line << "PEDAL  " << (pedal ? "down" : "up");
-        }
-        if (e.reason != Reason::predicted) line << "  [" << reason_name(e.reason) << "]";
-        recent = line.str();
-        if (!dashboard) std::cout << recent << '\n';
-    }
-    void update(const live::Update& u) {
-        if (u.end > u.begin) ++updates;
-        if (!u.final && u.end-u.begin > live::step) coalesced += (u.end-u.begin)/live::step - 1;
-        if (u.truncated) ++truncated;
-        if (u.inference_ms > 0) {
-            ++calls;
-            inference_total += u.inference_ms;
-            slowest = std::max(slowest,u.inference_ms);
-        }
-        for (const auto& e : u.events) event(e);
-        if (!dashboard) {
-            if (!u.events.empty()) std::cout.flush();
-            return;
-        }
 
-        const auto seconds = u.received/sample_rate;
-        const float db = 20*std::log10(std::max(u.peak,1e-6f));
-        std::ostringstream frame;
-        frame << "\033[H\033[1;36m  ORPHEUS\033[0m    LIVE PREVIEW       "
-              << std::setfill('0') << std::setw(2) << seconds/60 << ':' << std::setw(2) << seconds%60
-              << std::setfill(' ') << "\033[K\n"
-              << "  " << source.substr(0,64) << "\033[K\n\033[K\n"
-              << "  Input     " << bar((db+60)/60,24) << "  " << int(std::round(db)) << " dBFS"
-              << (u.peak >= 1 ? "  CLIP" : "") << "\033[K\n"
-              << "  Inference " << std::fixed << std::setprecision(1) << u.inference_ms
-              << " ms     Lookahead " << lookahead << " ms     Update 50 ms\033[K\n"
-              << "  Attacks   " << notes << "     Pedal " << (pedal ? "\033[1;33mDOWN" : "up")
-              << "\033[0m     Merged updates " << coalesced << "\033[K\n"
-              << "  Latest    " << recent << "\033[K\n\033[K\n"
-              << "  \033[1mACTIVE    VELOCITY\033[0m\033[K\n";
-        int rows = 0;
-        for (int n = 127; n >= 0; --n) {
-            if (velocity[n] < 0 || ++rows > 10) continue;
-            frame << "  " << std::left << std::setw(10) << pitch(n)
-                  << bar(velocity[n]/127.f,24) << "  " << velocity[n] << "\033[K\n";
-        }
-        if (!rows) frame << "  Waiting for notes\033[K\n";
-        if (rows > 10) frame << "  + " << rows-10 << " more held notes\033[K\n";
-        frame << "\033[K\n  \033[90mCtrl+C to stop"
+    Key key() {
+        if (interrupted.exchange(false)) return Key::interrupt;
+        if (!keyboard) return Key::none;
+        for (;;) {
 #ifdef _WIN32
-              << "   /   Enter or Q to stop"
+            DWORD count{};
+            INPUT_RECORD record{};
+            if (!GetNumberOfConsoleInputEvents(input, &count)) return Key::interrupt;
+            if (!count) return Key::none;
+            if (!ReadConsoleInputW(input, &record, 1, &count)) return Key::interrupt;
+            if (record.EventType != KEY_EVENT) continue;
+            const auto& e = record.Event.KeyEvent;
+            const auto vk = e.wVirtualKeyCode;
+            if (vk < 256) {
+                const bool was_down = pressed[vk];
+                pressed[vk] = e.bKeyDown != 0;
+                if (!e.bKeyDown || (was_down && vk != VK_UP && vk != VK_DOWN)) continue;
+            }
+            if (vk == VK_UP || vk == VK_PRIOR) return Key::up;
+            if (vk == VK_DOWN || vk == VK_NEXT) return Key::down;
+            if (vk == VK_HOME) return Key::home;
+            if (vk == VK_END) return Key::end;
+            const auto c = e.uChar.UnicodeChar;
+#else
+            pollfd fd{STDIN_FILENO, POLLIN, 0};
+            if (poll(&fd, 1, 0) <= 0) return Key::none;
+            char c{};
+            if (read(STDIN_FILENO, &c, 1) != 1) return Key::interrupt;
+            if (c == 27) {
+                if (poll(&fd, 1, 10) <= 0 || read(STDIN_FILENO, &c, 1) != 1 || c != '[') continue;
+                if (poll(&fd, 1, 10) <= 0 || read(STDIN_FILENO, &c, 1) != 1) continue;
+                if (c == 'A') return Key::up;
+                if (c == 'B') return Key::down;
+                if (c == 'H') return Key::home;
+                if (c == 'F') return Key::end;
+                continue;
+            }
 #endif
-              << "\033[0m\033[K\033[J";
-        std::cout << frame.str() << std::flush;
-    }
-    void summary(std::int64_t samples) const {
-        std::cerr << std::fixed << std::setprecision(2)
-                  << "Preview: " << samples/double(sample_rate) << " s, " << notes
-                  << " attacks, " << updates << " updates, " << coalesced << " merged, "
-                  << truncated << " limited by repetition or context.\n";
-        if (calls) std::cerr << "Inference: " << inference_total/calls << " ms mean, "
-                             << slowest << " ms max over " << calls << " calls.\n";
+            switch (c) {
+            case 3: return Key::interrupt;
+            case ' ': case '\r': case '\n': case 'r': case 'R': return Key::toggle;
+            case 'q': case 'Q': return Key::quit;
+            case 's': case 'S': return Key::save;
+            case 'w': case 'W': return Key::wav;
+            case 'k': case 'K': return Key::up;
+            case 'j': case 'J': return Key::down;
+            }
+        }
     }
 };
 } // namespace terminal

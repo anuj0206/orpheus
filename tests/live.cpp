@@ -1,6 +1,6 @@
 #include "check.hpp"
 #include "session/live.hpp"
-#include "../tools/live_console.hpp"
+#include "../tools/live_display.hpp"
 #include <algorithm>
 #include <iostream>
 #include <limits>
@@ -85,18 +85,45 @@ int main() try {
     REQUIRE(covered == silence.size() && updates == 7);
 
     // The first dashboard draw has no audio and must not count as an update.
-    std::ostringstream captured;
-    auto* output = std::cout.rdbuf(captured.rdbuf());
     terminal::Display ui(true, 100, "Replay");
+    ui.interactive = true;
+    auto screen = [&](terminal::Size size = {}) {
+        std::string text;
+        const auto lines = ui.render(size);
+        REQUIRE(lines.size() == size.height);
+        for (const auto& line : lines) text += line+'\n';
+        return text;
+    };
+    REQUIRE(screen().find("READY") != std::string::npos);
+    ui.state = terminal::State::recording;
     ui.update({});
     ui.update({0,step,3*step,std::span(events).first(2),0.5f,28.0,false,false});
+    const auto captured = screen();
     const auto initial = ui.coalesced;
     ui.update({step,4*step,6*step,std::span(events).last(2),0.25f,30.0,false,false});
-    std::cout.rdbuf(output);
     REQUIRE(initial == 0 && ui.updates == 2 && ui.coalesced == 2);
     REQUIRE(ui.notes == 1 && !ui.pedal && ui.velocity[60] < 0);
-    REQUIRE(captured.str().find("C4") != std::string::npos);
-    REQUIRE(captured.str().find("DOWN") != std::string::npos);
+    REQUIRE(captured.find("C4") != std::string::npos);
+    REQUIRE(captured.find("DOWN") != std::string::npos);
+    REQUIRE(captured.find("held") != std::string::npos);
+    REQUIRE(captured.find("-6 dBFS") != std::string::npos);
+    REQUIRE(ui.history.size() == 3 && ui.history[1].end == left);
+    ui.state = terminal::State::review;
+    REQUIRE(screen().find("Save MIDI") != std::string::npos);
+    REQUIRE(screen().find("C4") != std::string::npos);
+    REQUIRE(screen().find("held") == std::string::npos);
+    for (int i=0;i<150;++i) ui.event({{Kind::note_on, left+i*step, 61, 80}, 7, 9, Reason::predicted});
+    REQUIRE(screen().find("C#4") != std::string::npos);
+    ui.navigate(terminal::Key::home,{});
+    REQUIRE(screen().find("C4") != std::string::npos);
+    ui.navigate(terminal::Key::down,{});
+    REQUIRE(ui.scroll == int(ui.history.size())-ui.visible_rows({})-1);
+    ui.navigate(terminal::Key::end,{});
+    REQUIRE(ui.scroll == 0);
+    for (auto size : {terminal::Size{24,7}, {39,10}, {52,16}, {80,24}, {120,36}}) {
+        REQUIRE(!screen(size).empty());
+        REQUIRE(terminal::intro(size,20).size() == size.height);
+    }
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

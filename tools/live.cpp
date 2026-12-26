@@ -1,8 +1,9 @@
 #include "audio/capture.hpp"
-#include "live_console.hpp"
+#include "live_display.hpp"
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <limits>
 #include <thread>
@@ -12,11 +13,16 @@ using namespace orpheus;
 using Path = std::filesystem::path;
 using Clock = std::chrono::steady_clock;
 
-constexpr auto help = R"(Usage: orpheus live [--device N | --replay FILE] [options]
+constexpr auto help = R"(Usage: orpheus
+       orpheus live [--device N | --replay FILE] [options]
        orpheus live --list-devices
+
+  Space starts and stops a take. Review with Up and Down, S saves refined MIDI,
+  W saves WAV and Q quits. Starting again replaces the take in memory.
 
   --device N          Capture from the numbered microphone (default: system input)
   --replay FILE       Feed WAV, FLAC or MP3 at real speed instead of opening a mic
+  --interactive       Use the recorder even with replay or a duration limit
   --lookahead MS      Future audio for each 50 ms update (default 100, range 0-2000)
   --events            Print timestamped events instead of the dashboard
   --duration SECONDS  Stop automatically after a positive whole number of seconds
@@ -25,12 +31,12 @@ constexpr auto help = R"(Usage: orpheus live [--device N | --replay FILE] [optio
   --model PATH        Prepared model (default ORPHEUS_MODEL or build/piano-int8.safetensors)
   --force             Replace existing outputs
 
-Press Ctrl+C to stop. On Windows, Enter or Q also stops the preview.
-Without output options, the preview saves no files. Redirected stdout uses event mode.
+Replay, duration, named outputs and event logs default to a single automatic take.
+Press Ctrl+C, Enter or Q to stop it. Redirected stdout uses event mode.
 )";
 
 struct Settings {
-    bool list{}, events{}, force{};
+    bool list{}, events{}, force{}, interactive{};
     int lookahead = 100;
     std::optional<unsigned> device;
     std::int64_t limit = std::numeric_limits<std::int64_t>::max();
@@ -85,6 +91,7 @@ Settings parse_live(int argc, char** argv) {
         else if (key == "--device") s.device = unsigned(number());
         else if (key == "--replay") s.replay = std::filesystem::u8path(value());
         else if (key == "--events") s.events = true;
+        else if (key == "--interactive") s.interactive = true;
         else if (key == "--force") s.force = true;
         else if (key == "--model") s.model = std::filesystem::u8path(value());
         else if (key == "--save-wav") s.wav = std::filesystem::u8path(value());
@@ -97,6 +104,8 @@ Settings parse_live(int argc, char** argv) {
     }
     if (s.list && argc != 3) throw std::invalid_argument("use live --list-devices by itself");
     if (s.device && !s.replay.empty()) throw std::invalid_argument("choose either --device or --replay");
+    if (s.interactive && (s.events || !s.wav.empty() || !s.midi.empty()))
+        throw std::invalid_argument("interactive mode uses the dashboard and manual saves, omit --events, -o and --save-wav");
     if (s.lookahead > 2000) throw std::invalid_argument("lookahead must be between 0 and 2000 ms");
     if (!s.replay.empty() && !std::filesystem::is_regular_file(s.replay))
         throw std::invalid_argument("missing replay file");
@@ -150,9 +159,198 @@ void replay(const Settings& s, const std::function<bool()>& stop,
     });
     if (used && !stop()) send();
 }
+
+void export_take(const Settings& s, const std::vector<float>& recording, bool interactive) {
+    if (recording.empty()) throw std::runtime_error("no audio captured");
+    check_outputs(s);
+    if (!s.wav.empty()) {
+        save_wav(s.wav,recording);
+        if (!interactive) std::cerr << "WAV written to " << s.wav << '\n';
+    }
+    if (s.midi.empty()) return;
+    if (!interactive) std::cerr << "Refining captured audio with offline transcription...\n";
+    WindowTranscriber engine(s.model);
+    auto refine = [&](Schedule schedule) {
+        Session session(engine, Options{.schedule = schedule});
+        session.push(recording);
+        return std::move(session).take_result();
+    };
+    auto result = refine(Schedule::first_twenty);
+    if (!result.gaps.empty() && !result.cancelled && result.error.empty()) {
+        if (!interactive) std::cerr << "Retrying offline refinement with centered windows.\n";
+        result = refine(Schedule::centered);
+    }
+    if (!result.complete()) {
+        if (!interactive)
+            for (const auto& gap : result.gaps)
+                std::cerr << "Gap at " << gap.interval.begin/double(sample_rate)
+                          << " s (" << stop_name(gap.stop) << ")\n";
+        throw std::runtime_error("Offline refinement incomplete. MIDI not written. "+result.error);
+    }
+    if (interactive) check_outputs(s);
+    write_midi(s.midi,result);
+    if (!interactive) std::cerr << "MIDI written to " << s.midi << '\n';
+}
+
+using terminal::Key;
+using terminal::State;
+using terminal::Console;
+using terminal::Display;
+
+std::string source_name(const Settings& s) {
+    if (s.replay.empty())
+        return s.device ? "Microphone "+std::to_string(*s.device) : "Default microphone";
+    auto name = s.replay.filename().u8string();
+    return "Replay  " + std::string(name.begin(), name.end());
+}
+
+// The GPU remains on the inference thread. Only the splash writes to the
+// terminal while the model is loading, and it joins before the first draw.
+WindowRunner warmup(const Settings& s, Console& console) {
+    if (!console.dashboard()) {
+        std::cerr << "Loading Orpheus and warming up the GPU...\n";
+        return live::preview_decoder(s.model);
+    }
+    std::jthread splash([&](std::stop_token stop) {
+        for (int tick=0; tick<20 || !stop.stop_requested(); ++tick) {
+            const auto size = console.size();
+            console.draw(size,terminal::intro(size,tick));
+            std::this_thread::sleep_for(std::chrono::milliseconds(45));
+        }
+    });
+    return live::preview_decoder(s.model);
+}
+
+void record(const Settings& s, Console& console, const WindowRunner& runner, Display& display,
+            std::vector<float>* recording, std::unique_ptr<audio::Capture> mic) {
+    if (mic) display.source = mic->name() + "  " + std::to_string(mic->rate()) + " Hz";
+    if (!display.dashboard)
+        std::cerr << display.source << "  |  50 ms updates, " << s.lookahead
+                  << " ms lookahead. Ctrl+C to stop.\n";
+    display.state = State::recording;
+    display.draw(console);
+    live::Preview preview(runner, [&](const auto& u) {
+        display.update(u);
+        display.draw(console);
+    }, s.lookahead);
+    bool stopped = false;
+    auto stop = [&] {
+        if (stopped || preview.received() >= s.limit) return true;
+        const auto key = console.key();
+        stopped = key == Key::toggle || key == Key::quit || key == Key::interrupt;
+        return stopped;
+    };
+    auto consume = [&](std::span<const float> input) {
+        input = input.first(std::min<std::int64_t>(input.size(),s.limit-preview.received()));
+        if (recording) recording->insert(recording->end(),input.begin(),input.end());
+        preview.push(input);
+    };
+    if (mic) mic->run(stop,consume);
+    else replay(s,stop,consume);
+    preview.finish();
+}
+
+std::string unused_name() {
+    const auto now = std::time(nullptr);
+    std::ostringstream name;
+    name << "orpheus-" << std::put_time(std::localtime(&now),"%Y%m%d-%H%M%S");
+    for (int i=0;;++i) {
+        auto stem = name.str() + (i ? "-"+std::to_string(i) : "");
+        if (!std::filesystem::exists(stem+".mid") && !std::filesystem::exists(stem+".wav"))
+            return stem;
+    }
+}
+
+void studio(const Settings& s, Console& console, WindowRunner runner, std::vector<Path>& exports) {
+    Display display(true,s.lookahead,source_name(s));
+    display.interactive = true;
+    std::vector<float> recording;
+    std::string stem;
+    int takes = 0;
+    bool midi_saved = false, wav_saved = false;
+    auto refresh = [&] {
+        display.draw(console);
+    };
+    auto message = [&](std::string text, bool error=false) {
+        display.notice = std::move(text);
+        display.warning = error;
+        refresh();
+    };
+    refresh();
+    auto dimensions = console.size();
+    for (;;) {
+        const Key key = console.key();
+        if (key==Key::quit || key==Key::interrupt) break;
+        if (key==Key::none) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            if (dimensions != console.size()) {
+                dimensions = console.size();
+                refresh();
+            }
+            continue;
+        }
+        if (key==Key::toggle) {
+            try {
+                // Establish the input before discarding the preceding take.
+                if (!runner) {
+                    message("Warming up the live decoder…");
+                    runner = live::preview_decoder(s.model);
+                }
+                std::unique_ptr<audio::Capture> mic;
+                if (s.replay.empty()) mic = std::make_unique<audio::Capture>(s.device);
+                display = Display(true,s.lookahead,source_name(s));
+                display.interactive = true;
+                display.take = ++takes;
+                recording.clear();
+                stem.clear();
+                midi_saved = wav_saved = false;
+                record(s,console,runner,display,&recording,std::move(mic));
+                display.state = recording.empty() ? State::ready : State::review;
+                if (recording.empty()) message("No audio received. Press Space to try again.",true);
+                else refresh();
+            } catch (const std::exception& e) {
+                display.state = recording.empty() ? State::ready : State::review;
+                message(e.what(),true);
+            }
+            continue;
+        }
+        if (display.state != State::review) continue;
+        if (key==Key::save || key==Key::wav) {
+            const bool midi = key==Key::save;
+            auto& saved = midi ? midi_saved : wav_saved;
+            if (saved) {
+                message("Already saved  "+stem+(midi ? ".mid" : ".wav"));
+                continue;
+            }
+            try {
+                if (stem.empty()) stem = unused_name();
+                auto dest = s;
+                dest.force = false;
+                auto& path = midi ? dest.midi : dest.wav;
+                path = stem+(midi ? ".mid" : ".wav");
+                display.state = State::saving;
+                message(midi ? "Refining this take for MIDI…" : "Writing audio…");
+                // As in one-shot mode, only one GPU workspace is resident.
+                if (midi) runner = {};
+                export_take(dest,recording,true);
+                saved = true;
+                exports.push_back(path);
+                display.state = State::review;
+                message("Saved  "+path.string());
+            } catch (const std::exception& e) {
+                display.state = State::review;
+                message(e.what(),true);
+            }
+        } else {
+            display.navigate(key,console.size());
+            refresh();
+        }
+    }
+}
 } // namespace
 
 int live_command(int argc, char** argv) {
+    if (argc == 1 && !terminal::tty()) { std::cout << help; return 0; }
     if (argc == 3 && std::string_view(argv[2]) == "--help") {
         std::cout << help;
         return 0;
@@ -168,69 +366,29 @@ int live_command(int argc, char** argv) {
 
     std::vector<float> recording;
     const bool retain = !s.wav.empty() || !s.midi.empty();
+    const bool automatic = retain || !s.replay.empty() || s.limit != std::numeric_limits<std::int64_t>::max();
+    Display display(false,s.lookahead,source_name(s));
+    std::vector<Path> exports;
+    bool recorder = false;
     {
-        std::unique_ptr<audio::Capture> mic;
-        std::string source;
-        if (s.replay.empty()) {
-            mic = std::make_unique<audio::Capture>(s.device);
-            source = mic->name() + "  " + std::to_string(mic->rate()) + " Hz";
-        } else {
-            auto name = s.replay.filename().u8string();
-            source = "Replay  " + std::string(name.begin(), name.end());
-        }
-        std::cerr << "Loading Orpheus and warming up the GPU...\n";
-        auto runner = live::preview_decoder(s.model);
-        terminal::Display display(false, s.lookahead, source);
-        live::Preview preview(std::move(runner), [&](const auto& u) { display.update(u); }, s.lookahead);
-        {
-            terminal::Console console(s.events);
+        Console console(s.events);
+        if ((s.interactive || argc==1) && !console.interactive())
+            throw std::runtime_error("interactive mode requires a terminal with keyboard input and ANSI support");
+        recorder = console.interactive() && (s.interactive || !automatic);
+        auto runner = warmup(s,console);
+        if (recorder) studio(s,console,std::move(runner),exports);
+        else {
             display.dashboard = console.dashboard();
-            if (!display.dashboard) std::cerr << source << "  |  50 ms updates, " << s.lookahead
-                                              << " ms lookahead. Ctrl+C to stop.\n";
-            else display.update({});
-            auto stop = [&] { return console.stop() || preview.received() >= s.limit; };
-            auto consume = [&](std::span<const float> input) {
-                input = input.first(std::min<std::int64_t>(input.size(), s.limit-preview.received()));
-                if (retain) recording.insert(recording.end(), input.begin(), input.end());
-                preview.push(input);
-            };
-            if (mic) mic->run(stop,consume);
-            else replay(s, stop,consume);
-            preview.finish();
+            std::unique_ptr<audio::Capture> mic;
+            if (s.replay.empty()) mic = std::make_unique<audio::Capture>(s.device);
+            record(s,console,runner,display,retain ? &recording : nullptr,std::move(mic));
         }
-        display.summary(preview.received());
-    } // release the preview decoder before creating the offline workspace
-
-    if (!retain) return 0;
-    if (recording.empty()) throw std::runtime_error("no audio captured");
-    check_outputs(s);
-    if (!s.wav.empty()) {
-        save_wav(s.wav,recording);
-        std::cerr << "WAV written to " << s.wav << '\n';
     }
-    if (!s.midi.empty()) {
-        std::cerr << "Refining captured audio with offline transcription...\n";
-        WindowTranscriber engine(s.model);
-        auto refine = [&](Schedule schedule) {
-            Session session(engine, Options{.schedule = schedule});
-            session.push(recording);
-            return std::move(session).take_result();
-        };
-        auto result = refine(Schedule::first_twenty);
-        if (!result.gaps.empty() && !result.cancelled && result.error.empty()) {
-            // Very short takes can loop in the padded region. Change the
-            // context, keeping the original sample clock and the same GPU model.
-            std::cerr << "Retrying offline refinement with centered windows.\n";
-            result = refine(Schedule::centered);
-        }
-        if (!result.complete()) {
-            for (const auto& gap : result.gaps)
-                std::cerr << "Gap at " << gap.interval.begin/double(sample_rate)
-                          << " s (" << stop_name(gap.stop) << ")\n";
-            throw std::runtime_error("offline refinement incomplete, MIDI not written. "+result.error);
-        }
-        write_midi(s.midi,result);
-        std::cerr << "MIDI written to " << s.midi << '\n';
+    if (recorder) {
+        for (const auto& path : exports) std::cerr << "Saved " << std::filesystem::absolute(path) << '\n';
+    } else {
+        display.summary(display.received);
+        if (retain) export_take(s,recording,false);
     }
     return 0;
 }
