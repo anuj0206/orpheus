@@ -1,21 +1,36 @@
 # Live transcription in the terminal
 
-Open PowerShell in the project root after following the [build instructions](development.md) and [preparing the model](model-format.md). The launcher selects the Release executable and local INT8 model. Use a terminal with ANSI support for the dashboard.
+Open PowerShell in the project root after following the [build instructions](development.md) and [preparing the model](model-format.md). The launcher selects the Release executable and local INT8 model. Use Windows Terminal with a Unicode font. A window at least 85 columns wide and 24 rows tall gives the full-size wordmark, keyboard and timeline.
 
 ## First take
 
 ~~~powershell
-.\orpheus.cmd live --list-devices
-.\orpheus.cmd live -o "take.mid" --save-wav "take.wav"
+.\orpheus.cmd
 ~~~
 
-The second command uses the system microphone. Use `--device 0` or another listed index to select a specific input. The device list can change after plugging in a new microphone. If the microphone cannot open, check Windows microphone access for desktop apps.
+The title animates while Orpheus warms up the GPU. At **READY**, the microphone is off. Press **Space** and wait for **REC** before playing. Check that the input meter moves with the piano. If it regularly shows **CLIP**, lower the microphone gain. Press **Space** again to stop and review the transcript.
 
-Wait for the dashboard before playing. Check that the meter responds to the piano. If it regularly shows **CLIP**, lower the microphone gain. Press **Q** or **Enter** on Windows, or **Ctrl+C**, to end the take and start the optional export. Wait for the export message before closing the terminal.
+| Key | Action |
+| --- | --- |
+| Space, Enter or R | Start, stop, or start a new take from review |
+| ↑ / ↓ or K / J | Browse older or newer events in review |
+| Home / End | Jump to the oldest or newest entries |
+| S | Run offline refinement and save MIDI |
+| W | Save the captured 16 kHz audio as WAV |
+| Q or Ctrl+C | Stop a recording for review, or quit from ready or review |
+
+Nothing is written automatically. Save either or both formats before starting again or quitting. The recorder picks a unique name such as `orpheus-20261225-153000.mid` in the current directory. The WAV uses the same stem. Repeating a save shows the existing filename. A new take clears the previous audio and transcript from the session. Saved files remain on disk. After MIDI refinement the next recording needs to warm up the live decoder again.
+
+To select an input, run `.\orpheus.cmd live --list-devices`, then `.\orpheus.cmd live --device 0` or another listed index. The device list can change after plugging in a microphone. If the microphone cannot open, check Windows microphone access for desktop apps.
+
+## Replay and single takes
+
+Replay, a duration limit, named outputs or an event log select a single take that starts automatically. Press **Space**, **Enter**, **Q** or **Ctrl+C** to stop early. Named outputs are written after stopping. Use `--interactive` to try the recorder with replay or a duration limit. Manual saves are separate from named outputs and event mode.
 
 | What you want | Command |
 | --- | --- |
-| Preview without writing a file | `.\orpheus.cmd live` |
+| Try the controls with recorded audio | `.\orpheus.cmd live --interactive --replay practice.wav` |
+| Capture both outputs automatically | `.\orpheus.cmd live -o take.mid --save-wav take.wav` |
 | Pick a microphone and export refined MIDI | `.\orpheus.cmd live --device 0 -o practice.mid` |
 | Keep only the captured audio | `.\orpheus.cmd live --save-wav practice.wav` |
 | Run for 30 seconds | `.\orpheus.cmd live --duration 30` |
@@ -27,7 +42,8 @@ Wait for the dashboard before playing. Check that the meter responds to the pian
 
 ## Reading the preview
 
-- The dashboard shows input peak in dBFS, elapsed audio, active notes and velocities, pedal, the latest event, and inference time. It shows up to ten active notes with a count of any additional ones. An attack increments the note count, including repeated strikes.
+- The keyboard highlights sounding notes. **NOW** lists active pitches. **PEDAL** shows the current estimated sustain state. The meter measures peak input in dBFS.
+- The transcript shows the newest strikes first. Repeated notes get separate rows. A strike shows its onset, velocity and **held** until the model supplies a sustained ending. The right side shows the last six seconds, with diamonds for pedal changes. Smaller terminals hide the timeline or keyboard to preserve the transcript.
 - The event log uses seconds on the recording clock. ON is a note attack, END is its sustained ending, and PEDAL is a predicted transition. Bracketed reasons identify inferred closures. Redirected stdout selects this log automatically. Status and summary messages use stderr.
 - The engine aims to refresh every 50 ms. The default 100 ms lookahead gives the model some future audio. The inference number measures just the decoder request including audio preprocessing. Player-to-display delay also includes capture, the wait for an update, lookahead, scheduling and rendering. The [M8.2 measurements](../benchmarks/native/m82.md) used recorded inputs and a different startup history. Physical microphone latency is unmeasured.
 - A merged update covers several adjacent intervals when the microphone consumer falls behind. A repetition or context stop can yield an incomplete preview. Later notes and pedal changes can be inaccurate, especially during dense playing. Preview events are provisional. This version refines the entire take after stopping when MIDI is requested.
@@ -38,9 +54,9 @@ The microphone callback writes mono samples into a bounded queue. The consumer a
 
 Orpheus fills missing history with silence at startup. It keeps ten seconds of rolling history, carries held notes and pedal across shifts, and flushes the final partial interval at stop. The preview uses compensated Tensor Core attention for the encoder and prompt cross-attention on supported GPUs, plus [requested-end stopping](../benchmarks/native/m82.md) every four choices. On the RTX 4050 Laptop GPU, [prompt self-attention](../benchmarks/native/m83.md) also uses compensated attention during preview and ordered tiling during offline MIDI refinement.
 
-Preview-only sessions retain bounded audio history. With either output option, the process holds the take in memory until stop (about 3.84 MB of sample data per minute). No raw recording is written unless you request `--save-wav`. The WAV contains the 16 kHz mono float samples fed to the model and is written before MIDI refinement. It is subject to the 32-bit RIFF size limit. Closing the process abruptly can lose the in-memory take.
+The interactive recorder retains one take in memory for optional saves (about 3.84 MB of samples per minute, plus event history). Single takes without output options use bounded history. Audio is written only with **W** or `--save-wav`. The WAV contains the 16 kHz mono float samples fed to the model and is subject to the 32-bit RIFF size limit. Closing the process loses the in-memory take.
 
-`-o` starts a separate offline pass after the preview decoder is released. If the decoder keeps repeating in the final window, Orpheus can retry with five seconds of prior audio. If a gap remains, Orpheus retries with centered windows. An incomplete transcription prevents MIDI export. For important takes, request a WAV so you can retry transcription later. The MIDI contains sustained note durations. The terminal reports pedal predictions separately.
+**S** or `-o` starts a separate offline pass after the preview decoder is released. If the decoder keeps repeating in the final window, Orpheus can retry with five seconds of prior audio. If a gap remains, Orpheus retries with centered windows. An incomplete transcription prevents MIDI export. The recorder keeps the take available after an export failure. For important takes, save a WAV so you can retry transcription later. The MIDI contains sustained note durations. The terminal reports pedal predictions separately.
 
 ## Verification
 
@@ -53,3 +69,9 @@ ctest --preset release -R "^(capture|live|live_help|live_replay)$" --output-on-f
 ~~~
 
 The optional CLI test captures the first second into the ignored build tree, checks WAV length, compares refined MIDI byte for byte against the same offline schedule, and checks input and overwrite errors. It never uses a microphone.
+
+For the optional Windows pseudoterminal test, use Python with `pywinpty` and `pyte` and a piano recording at least five seconds long. Run in the [development shell](development.md) with CUDA on PATH. The test replays three takes, checks manual stops and saves, and verifies that restarting leaves existing exports untouched.
+
+~~~powershell
+python tests/live_terminal.py build/native/release/orpheus.exe build/piano-int8.safetensors practice.wav
+~~~

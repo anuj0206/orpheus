@@ -1,5 +1,7 @@
 # GPU portability and autotuning audit
 
+**Deferred for hardware autotuning.** Resume with the ordered score grid experiment below. Keep the current production dispatch in place until a candidate passes numerical, musical and paced latency checks. The [proposed tuning policy](#proposed-tuning-policy) records the calibration, caching and cross-device validation plan.
+
 **Start with single-token attention, then prompt attention and encoder GEMMs.** A GPU with no matching name in Orpheus currently misses several fast paths. On the same RTX 4050 Laptop GPU, the generic policy took 28.48 ms on the first INT8 live update and 741.16 ms on a long offline window. Production took 23.08 ms and 516.17 ms respectively. These comparisons measure the policy on one machine. They cannot predict which settings win on another GPU.
 
 [Aggregate measurements](hardware.jsonl) · [Profiler](pipeline.cpp) · [Runner](hardware_run.ps1) · [Audit](hardware_score.py) · [Dispatch](../../src/inference/decoder.cpp)

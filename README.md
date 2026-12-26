@@ -7,11 +7,12 @@ Follow the [native build](docs/development.md) and [model preparation](docs/mode
 ## Play live
 
 ~~~powershell
-.\orpheus.cmd live --list-devices
-.\orpheus.cmd live
+.\orpheus.cmd
 ~~~
 
-Start playing when the dashboard appears. Press **Q**, **Enter** or **Ctrl+C** to stop. The default preview saves nothing. To export MIDI, choose an output name before starting. Orpheus runs a second, offline pass after you stop.
+Wait for **READY**, press **Space** and play when **REC** appears. Press **Space** again to review the take. Scroll the note history with **↑** and **↓**, save refined MIDI with **S**, or save a WAV with **W**. Files get unique names in the current folder. Press **Space** to replace the in-memory take or **Q** to quit. Unsaved takes are discarded.
+
+For a specific microphone, use `.\orpheus.cmd live --list-devices` and then `.\orpheus.cmd live --device N`. For automatic single takes and event logs, the existing commands still work.
 
 ~~~powershell
 .\orpheus.cmd live -o "take.mid"
@@ -19,7 +20,7 @@ Start playing when the dashboard appears. Press **Q**, **Enter** or **Ctrl+C** t
 .\orpheus.cmd live --help
 ~~~
 
-Use `--device N` to select a microphone and `--save-wav take.wav` to keep the audio. See the [live CLI guide](docs/live.md) for controls, timing, output behavior and limitations.
+Use `--save-wav take.wav` to keep the audio from a single take. See the [live CLI guide](docs/live.md) for controls, timing, output behavior and limitations.
 
 ## Transcribe a recording
 
