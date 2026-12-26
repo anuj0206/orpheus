@@ -34,7 +34,8 @@ struct Size {
     int width = 80, height = 24;
     bool operator==(const Size&) const = default;
 };
-enum class Key { none, toggle, quit, save, wav, up, down, home, end, interrupt };
+enum class Key { none, toggle, quit, save, wav, older, newer, page_back, page_next,
+                 home, end, chords, interrupt };
 
 inline bool tty() {
 #ifdef _WIN32
@@ -74,8 +75,9 @@ public:
             SetConsoleOutputCP(CP_UTF8);
         }
         keyboard = GetConsoleMode(input, &old_input) &&
-            SetConsoleMode(input, (old_input | ENABLE_EXTENDED_FLAGS) &
-                           ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_QUICK_EDIT_MODE));
+            SetConsoleMode(input, (old_input | ENABLE_EXTENDED_FLAGS | (screen ? ENABLE_MOUSE_INPUT : 0)) &
+                           ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_QUICK_EDIT_MODE |
+                             ENABLE_VIRTUAL_TERMINAL_INPUT));
 #else
         previous = std::signal(SIGINT, [](int) { interrupted.store(true); });
         screen = !events && isatty(STDOUT_FILENO);
@@ -129,7 +131,21 @@ public:
             if (i < previous_lines.size() && previous_lines[i] == lines[i]) continue;
             frame += "\033[" + std::to_string(i+1) + ";1H" + lines[i] + "\033[0m";
         }
-        if (!frame.empty()) std::cout << frame << std::flush;
+        if (!frame.empty()) {
+#ifdef _WIN32
+            // A single wide write keeps UTF-8 glyphs and their colors together.
+            const auto count = MultiByteToWideChar(CP_UTF8,0,frame.data(),int(frame.size()),nullptr,0);
+            std::wstring wide(count,L' ');
+            MultiByteToWideChar(CP_UTF8,0,frame.data(),int(frame.size()),wide.data(),count);
+            DWORD written{};
+            if (!count || !WriteConsoleW(output,wide.data(),DWORD(count),&written,nullptr) || written!=count) {
+                previous_lines.clear();
+                return;
+            }
+#else
+            std::cout << frame << std::flush;
+#endif
+        }
         previous_size = dimensions;
         previous_lines = std::move(lines);
     }
@@ -144,16 +160,20 @@ public:
             if (!GetNumberOfConsoleInputEvents(input, &count)) return Key::interrupt;
             if (!count) return Key::none;
             if (!ReadConsoleInputW(input, &record, 1, &count)) return Key::interrupt;
+            if (record.EventType == MOUSE_EVENT && (record.Event.MouseEvent.dwEventFlags & MOUSE_WHEELED))
+                return SHORT(HIWORD(record.Event.MouseEvent.dwButtonState))>0 ? Key::older : Key::newer;
             if (record.EventType != KEY_EVENT) continue;
             const auto& e = record.Event.KeyEvent;
             const auto vk = e.wVirtualKeyCode;
             if (vk < 256) {
                 const bool was_down = pressed[vk];
                 pressed[vk] = e.bKeyDown != 0;
-                if (!e.bKeyDown || (was_down && vk != VK_UP && vk != VK_DOWN)) continue;
+                if (!e.bKeyDown || (was_down && (vk < VK_PRIOR || vk > VK_DOWN))) continue;
             }
-            if (vk == VK_UP || vk == VK_PRIOR) return Key::up;
-            if (vk == VK_DOWN || vk == VK_NEXT) return Key::down;
+            if (vk == VK_UP || vk == VK_LEFT) return Key::older;
+            if (vk == VK_DOWN || vk == VK_RIGHT) return Key::newer;
+            if (vk == VK_PRIOR) return Key::page_back;
+            if (vk == VK_NEXT) return Key::page_next;
             if (vk == VK_HOME) return Key::home;
             if (vk == VK_END) return Key::end;
             const auto c = e.uChar.UnicodeChar;
@@ -165,8 +185,14 @@ public:
             if (c == 27) {
                 if (poll(&fd, 1, 10) <= 0 || read(STDIN_FILENO, &c, 1) != 1 || c != '[') continue;
                 if (poll(&fd, 1, 10) <= 0 || read(STDIN_FILENO, &c, 1) != 1) continue;
-                if (c == 'A') return Key::up;
-                if (c == 'B') return Key::down;
+                if (c == 'A' || c == 'D') return Key::older;
+                if (c == 'B' || c == 'C') return Key::newer;
+                if (c=='5' || c=='6') {
+                    char tail{};
+                    if (poll(&fd, 1, 10)>0 && read(STDIN_FILENO,&tail,1)==1 && tail=='~')
+                        return c=='5' ? Key::page_back : Key::page_next;
+                    continue;
+                }
                 if (c == 'H') return Key::home;
                 if (c == 'F') return Key::end;
                 continue;
@@ -178,8 +204,9 @@ public:
             case 'q': case 'Q': return Key::quit;
             case 's': case 'S': return Key::save;
             case 'w': case 'W': return Key::wav;
-            case 'k': case 'K': return Key::up;
-            case 'j': case 'J': return Key::down;
+            case 'k': case 'K': return Key::older;
+            case 'j': case 'J': return Key::newer;
+            case 'c': case 'C': return Key::chords;
             }
         }
     }

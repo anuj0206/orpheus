@@ -10,7 +10,9 @@ Follow the [native build](docs/development.md) and [model preparation](docs/mode
 .\orpheus.cmd
 ~~~
 
-Wait for **READY**, press **Space** and play when **REC** appears. Press **Space** again to review the take. Scroll the note history with **↑** and **↓**, save refined MIDI with **S**, or save a WAV with **W**. Files get unique names in the current folder. Press **Space** to replace the in-memory take or **Q** to quit. Unsaved takes are discarded.
+Wait for **READY**, press **Space** and play when **REC** appears. The transcript reads left to right. Press **Space** again to review the full take. Use **←** and **→** or the mouse wheel to scroll, **Home** and **End** to jump, and **C** to switch between chords and individual notes.
+
+Save refined MIDI with **S** or a WAV with **W**. Files get unique names in the current folder. Press **Space** to replace the in-memory take or **Q** to quit. Unsaved takes are discarded.
 
 For a specific microphone, use `.\orpheus.cmd live --list-devices` and then `.\orpheus.cmd live --device N`. For automatic single takes and event logs, the existing commands still work.
 

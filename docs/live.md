@@ -13,11 +13,15 @@ The title animates while Orpheus warms up the GPU. At **READY**, the microphone 
 | Key | Action |
 | --- | --- |
 | Space, Enter or R | Start, stop, or start a new take from review |
-| ↑ / ↓ or K / J | Browse older or newer events in review |
-| Home / End | Jump to the oldest or newest entries |
+| ← / → or mouse wheel | Move one column earlier or later. ↑ / ↓ and K / J also work |
+| Page Up / Page Down | Move one screen earlier or later |
+| Home / End | Go to the start or return to the latest events |
+| C | Switch between chord names and individual strikes |
 | S | Run offline refinement and save MIDI |
 | W | Save the captured 16 kHz audio as WAV |
 | Q or Ctrl+C | Stop a recording for review, or quit from ready or review |
+
+Review keeps the entire take available before and after saving. Scrolling during recording holds the visible columns in place while audio capture continues. Press **End** to follow new notes again. The range above the score shows which columns are visible. Mouse wheel support depends on the terminal.
 
 Nothing is written automatically. Save either or both formats before starting again or quitting. The recorder picks a unique name such as `orpheus-20261225-153000.mid` in the current directory. The WAV uses the same stem. Repeating a save shows the existing filename. A new take clears the previous audio and transcript from the session. Saved files remain on disk. After MIDI refinement the next recording needs to warm up the live decoder again.
 
@@ -43,7 +47,9 @@ Replay, a duration limit, named outputs or an event log select a single take tha
 ## Reading the preview
 
 - The keyboard highlights sounding notes. **NOW** lists active pitches. **PEDAL** shows the current estimated sustain state. The meter measures peak input in dBFS.
-- The transcript shows the newest strikes first. Repeated notes get separate rows. A strike shows its onset, velocity and **held** until the model supplies a sustained ending. The right side shows the last six seconds, with diamonds for pedal changes. Smaller terminals hide the timeline or keyboard to preserve the transcript.
+- Read from left to right, with new notes entering on the right. Equal-width columns keep rapid strikes readable. **TIME** gives the actual onset. Higher pitches appear above lower ones. The bars show velocity, and **LENGTH** shows the sustained duration or **held**. Pedal changes have their own columns.
+- Chord labels use overlapping strikes within 60 ms of the first attack, including across update boundaries. Standard triads, suspended chords and common extensions are recognized by pitch class. A slash indicates the bass of an inversion. Voicings can be ambiguous. Rolled chords, extra notes or missed pitches can change the label. Repeated strikes and unrecognized combinations stay separate.
+- A chord column shows the velocity range and duration from first attack to last ending. Press **C** to inspect each strike's original onset, velocity and duration, including any pitches hidden in a crowded layout. Grouping only affects the dashboard. The event log and saved MIDI keep individual notes.
 - The event log uses seconds on the recording clock. ON is a note attack, END is its sustained ending, and PEDAL is a predicted transition. Bracketed reasons identify inferred closures. Redirected stdout selects this log automatically. Status and summary messages use stderr.
 - The engine aims to refresh every 50 ms. The default 100 ms lookahead gives the model some future audio. The inference number measures just the decoder request including audio preprocessing. Player-to-display delay also includes capture, the wait for an update, lookahead, scheduling and rendering. The [M8.2 measurements](../benchmarks/native/m82.md) used recorded inputs and a different startup history. Physical microphone latency is unmeasured.
 - A merged update covers several adjacent intervals when the microphone consumer falls behind. A repetition or context stop can yield an incomplete preview. Later notes and pedal changes can be inaccurate, especially during dense playing. Preview events are provisional. This version refines the entire take after stopping when MIDI is requested.

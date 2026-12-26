@@ -1,5 +1,6 @@
 """Optional ConPTY test. Run on Windows with pywinpty and pyte, using a local replay."""
 import queue
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -14,9 +15,9 @@ def main():
     exe, model, replay = (str(Path(f).resolve(strict=True)) for f in sys.argv[1:])
     with tempfile.TemporaryDirectory(dir="build") as work:
         proc = PtyProcess.spawn([exe, "live", "--interactive", "--model", model, "--replay", replay,
-                                 "--duration", "5"], dimensions=(28, 96), cwd=str(Path(work).resolve()))
+                                 "--duration", "5"], dimensions=(24, 68), cwd=str(Path(work).resolve()))
         messages = queue.Queue()
-        screen = pyte.Screen(96, 28)
+        screen = pyte.Screen(68, 24)
         stream = pyte.Stream(screen)
 
         def read():
@@ -52,6 +53,25 @@ def main():
             proc.write(" ")
             wait_for("REVIEW", "Save MIDI", "Unsaved")
             assert not list(Path(work).iterdir())
+            # Check the keyboard rows after a take. No stale cleared stripe.
+            assert all(line.count("█") >= 36 for line in screen.display[4:6])
+            if "C Notes" in "\n".join(screen.display):
+                proc.write("c")
+                wait_for("C Chords", "NOTES")
+                page = re.search(r"(\d+)-(\d+)/(\d+)", "\n".join(screen.display))
+                assert page
+                first, last, total = map(int, page.groups())
+                assert last == total
+                if first > 1:
+                    proc.write("\x1b[<64;25;14M")  # mouse wheel up
+                    wait_for("End Latest", f"{first-1}-{last-1}/{total}")
+                    if first > 2:
+                        proc.write("\x1b[H")  # Home
+                        wait_for(f"1-{last-first+1}/{total}")
+                    proc.write("\x1b[F")  # End
+                    wait_for("Scroll", f"{first}-{last}/{total}")
+                proc.write("c")
+                wait_for("C Notes", "MUSIC")
             proc.write("w")
             wait_for("Saved  orpheus-", ".wav")
             wav, = Path(work).glob("*.wav")

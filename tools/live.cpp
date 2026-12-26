@@ -238,6 +238,10 @@ void record(const Settings& s, Console& console, const WindowRunner& runner, Dis
         if (stopped || preview.received() >= s.limit) return true;
         const auto key = console.key();
         stopped = key == Key::toggle || key == Key::quit || key == Key::interrupt;
+        if (!stopped && key!=Key::none && display.dashboard) {
+            display.navigate(key,console.size());
+            display.draw(console);
+        }
         return stopped;
     };
     auto consume = [&](std::span<const float> input) {

@@ -1,16 +1,14 @@
 #pragma once
 
 #include "live_console.hpp"
-#include "session/live.hpp"
+#include "live_score.hpp"
 #include <array>
 #include <cmath>
-#include <deque>
 #include <iomanip>
 #include <sstream>
 
 namespace terminal {
 using namespace orpheus;
-using Sample = std::int64_t;
 using Kind = TimedEvent::Kind;
 using Color = const char*;
 inline constexpr Color bg = "\033[48;2;15;18;31m", panel = "\033[48;2;26;31;50m",
@@ -19,10 +17,6 @@ inline constexpr Color bg = "\033[48;2;15;18;31m", panel = "\033[48;2;26;31;50m"
     lilac = "\033[38;2;188;166;255m", amber = "\033[38;2;255;197;119m",
     rose = "\033[38;2;255;117;151m", dark = "\033[38;2;20;25;40m";
 
-inline std::string pitch(int n) {
-    constexpr const char* names[]{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
-    return std::string(names[n%12]) + std::to_string(n/12-1);
-}
 inline std::string stamp(Sample n) {
     std::ostringstream s;
     s << std::setfill('0') << std::setw(2) << n/(60*sample_rate) << ':' << std::setw(2)
@@ -73,8 +67,14 @@ struct Frame {
         while (int(lines.size()) < height) empty();
         // Fill the margins so the dashboard is legible on light terminals, too.
         const int left = std::max(0,(s.width-width-1)/2);
-        const std::string prefix = std::string(bg) + "\033[2K" + std::string(left,' ');
-        for (auto& line : lines) line.insert(0,prefix);
+        // Each line already covers the viewport. Erasing before repainting
+        // made a blank stripe visible during rapid keyboard highlights.
+        const std::string prefix = std::string(bg) + std::string(left,' ');
+        const std::string suffix = std::string(bg) + std::string(std::max(0,s.width-width-left-1),' ');
+        for (auto& line : lines) {
+            line.insert(0,prefix);
+            line += suffix;
+        }
         return std::move(lines);
     }
 };
@@ -126,13 +126,6 @@ inline std::vector<std::string> intro(Size size, int tick) {
     return f.finish(size);
 }
 
-struct Strike {
-    Sample start, end;
-    int note, velocity;
-    std::uint64_t id;
-    bool held() const { return end < 0; }
-};
-
 enum class State { ready, recording, review, saving };
 
 struct Display {
@@ -150,8 +143,7 @@ struct Display {
     float peak{};
     std::int64_t notes{}, updates{}, coalesced{}, truncated{}, calls{};
     double inference_total{}, slowest{}, last_ms{};
-    std::deque<Strike> history;
-    int scroll = 0;
+    Score score;
     int last_pitch = 60;
 
     Display(bool dashboard, int lookahead, std::string source) :
@@ -165,22 +157,15 @@ struct Display {
             ++notes;
             last_pitch = v.pitch;
             velocity[v.pitch] = v.velocity;
-            if (dashboard) history.push_back({v.sample,-1,v.pitch,v.velocity,e.note_id});
+            if (dashboard) score.add({v.sample,-1,v.pitch,v.velocity,e.note_id});
         } else if (v.kind == Kind::note_end) {
             velocity[v.pitch] = -1;
-            for (auto it=history.rbegin(); it!=history.rend(); ++it)
-                if (it->note==v.pitch && it->id==e.note_id && it->held()) {
-                    it->end = v.sample;
-                    break;
-                }
+            if (dashboard) score.end(v.pitch,e.note_id,v.sample);
         } else {
             pedal = v.kind == Kind::pedal_down;
-            if (dashboard) history.push_back({v.sample,v.sample,-1,pedal,0});
+            if (dashboard) score.add({v.sample,v.sample,-1,pedal,0});
         }
-        if (dashboard) {
-            if (!interactive && history.size() > 128) history.pop_front();
-            return;
-        }
+        if (dashboard) return;
         std::ostringstream line;
         line << std::fixed << std::setprecision(3) << v.sample/double(sample_rate) << "s  ";
         if (v.kind == Kind::note_on) line << "ON     " << pitch(v.pitch) << "  velocity " << v.velocity;
@@ -217,8 +202,8 @@ struct Display {
 
     void keyboard(Frame& f) const {
         constexpr int whites[]{0,2,4,5,7,9,11};
-        constexpr Color ivory = "\033[48;2;209;215;236m", black = "\033[48;2;35;39;62m",
-                        active = "\033[48;2;102;235;201m", sharp = "\033[48;2;188;166;255m";
+        constexpr Color ivory = "\033[38;2;209;215;236m", black = "\033[38;2;35;39;62m",
+                        label = "\033[48;2;209;215;236m", active = "\033[48;2;102;235;201m";
         const int count = (f.width-4)/21;
         // Prefer the middle octaves whenever the last strike is visible there.
         const int base = std::clamp(5-count/2,0,10-count);
@@ -231,15 +216,17 @@ struct Display {
                 const bool down = n < 128 && velocity[n] >= 0;
                 const bool has_sharp = n%12 != 4 && n%12 != 11;
                 const bool raised = has_sharp && n+1<128 && velocity[n+1]>=0;
-                const auto white = down ? active : ivory;
+                const auto white = down ? mint : ivory;
                 if (row==2) {
-                    line.data += white;
-                    line.text(dark,n%12==0 ? pitch(n) : down ? "● " : "  ",2).text(bg," ");
+                    if (n%12==0 || down) {
+                        line.data += down ? active : label;
+                        line.text(dark,n%12==0 ? pitch(n) : "● ",2).text(bg," ");
+                    } else line.text(ivory,"██ ");
                 } else {
                     const bool previous = n%12!=0 && n%12!=5;
                     const bool before = previous && n-1<128 && velocity[n-1]>=0;
-                    line.text(previous ? (before ? sharp : black) : white," ");
-                    line.text(white," ").text(has_sharp ? (raised ? sharp : black) : bg," ");
+                    line.text(previous ? (before ? lilac : black) : white,"█");
+                    line.text(white,"█").text(raised ? lilac : black,has_sharp ? "█" : " ");
                 }
             }
             line.data += bg;
@@ -262,77 +249,134 @@ struct Display {
         f.add(std::move(line));
     }
 
-    int visible_rows(Size size) const {
-        const int h = std::min(48,size.height);
-        const int space = (h>=22 ? 1 : 0) + (h>=19 ? 1 : 0);
-        const int keys = size.width>=50 && h>=19 ? 3+(h>=22) : 0;
-        return std::max(1,h-5-space-keys-(h>=15)-(h>=13)-(!notice.empty() || state==State::review));
+    static int columns(int width) {
+        return std::max(1,(width-10)/12);
     }
 
     void navigate(Key key, Size size) {
-        const int limit = std::max(0,int(history.size())-visible_rows(size));
-        scroll = std::clamp(scroll,0,limit);
-        if (key==Key::up && scroll<limit) ++scroll;
-        if (key==Key::down && scroll>0) --scroll;
-        if (key==Key::home) scroll = limit;
-        if (key==Key::end) scroll = 0;
+        const auto capacity = std::size_t(columns(std::min(112,size.width-1)));
+        const auto first = score.first(capacity);
+        const auto latest = score.count()>capacity ? score.count()-capacity : 0;
+        const auto jump = key==Key::page_back || key==Key::page_next ? capacity : 1;
+        if (key==Key::chords) score.toggle_chords();
+        if (key==Key::home && score.count()) score.anchor = 0;
+        if (key==Key::end) score.anchor.reset();
+        if ((key==Key::older || key==Key::page_back) && first)
+            score.anchor = first>jump ? first-jump : 0;
+        if (key==Key::newer || key==Key::page_next) {
+            if (first+jump>=latest) score.anchor.reset();
+            else score.anchor = first+jump;
+        }
     }
 
+    // One equal-width column per onset or named chord. The timestamp gives
+    // actual timing, so even rapid repeats have separate, legible columns.
     void transcript(Frame& f, int rows) const {
-        const int w = f.width;
-        const bool graph = w >= 74;
-        const int start = 48;
-        const int length = w-start-2;
-        const int first = std::min(scroll,std::max(0,int(history.size())-rows));
-        const Sample now = first ? history[history.size()-1-first].start : received;
-        if (f.height>=15) {
-            Line caption(w);
-            caption.text(lilac,"  TRANSCRIPT").text(muted,"   "+std::to_string(notes)+" notes");
-            if (first) caption.text(amber,"    ↑ "+std::to_string(first)+" newer");
-            else if (w>=60) caption.to(w-19).text(muted,"most recent first");
-            f.add(std::move(caption));
+        const int w=f.width, capacity=columns(w), stride=(w-10)/capacity;
+        const auto first=score.first(capacity);
+        const int count=int(std::min<std::size_t>(capacity,score.count()-first));
+        const int left=w-1-count*stride;
+        const bool browsing=score.anchor.has_value();
+        Line caption(w);
+        caption.text(lilac,"  TRANSCRIPT").text(muted,"  "+std::to_string(notes)+" notes");
+        if (count) {
+            const auto range = std::to_string(first+1)+"-"+std::to_string(first+count)+"/"+
+                               std::to_string(score.count());
+            if (w>=64) caption.text(muted,browsing ? "    End Latest" : "    ← → Scroll");
+            if (w>=52) caption.text(muted,score.chords ? "   C Notes" : "   C Chords");
+            caption.to(w-2-int(range.size()));
+            caption.text(browsing ? amber : mint,range);
         }
-        Line head(w,panel);
-        head.text(muted,"  TIME").to(14).text(muted,"NOTE").to(22).text(muted,w>=48 ? "VELOCITY" : "VEL");
-        head.to(w>=48 ? 37 : 28).text(muted,"LENGTH");
-        if (graph) head.to(start).text(muted,"-6 s").to(w-5).text(muted,first ? " +0" : "now");
-        f.add(std::move(head));
-        for (int i=0; i<rows; ++i) {
-            Line row(w);
-            if (i+first < int(history.size())) {
-                const auto& e = history[history.size()-1-i-first];
-                const Color color = e.note<0 ? amber : e.held() ? mint : lilac;
-                row.text(muted,"  "+stamp(e.start)).to(14);
-                if (e.note < 0) {
-                    row.text(amber,e.velocity ? "Pedal   DOWN" : "Pedal   UP");
-                } else {
-                    row.text(color,pitch(e.note)).to(22);
-                    if (w>=48) {
-                        const int n = std::clamp((e.velocity*8+126)/127,0,8);
-                        row.fill(color,"━",n).fill(rule,"─",8-n).text(ink," ");
-                    }
-                    row.text(ink,std::to_string(e.velocity)).to(w>=48 ? 37 : 28);
-                    if (e.held()) row.text(mint,"held");
-                    else row.text(ink,decimal((e.end-e.start)/double(sample_rate),2)+" s");
+        if (rows>=6) { f.add(std::move(caption)); --rows; }
+        if (!count) {
+            for (int i=0; i<rows; ++i) {
+                Line msg(w);
+                if (i==rows/2) {
+                    if (state==State::ready) msg.text(muted,"  Press Space to start a take.");
+                    else if (state==State::recording) msg.text(muted,"  Listening for notes…");
+                    else msg.text(muted,"  No notes detected in this take.");
                 }
-                if (graph) {
-                    const auto column = [&](Sample time) {
-                        return std::clamp(int(std::floor((time-now)*double(length)/(6*sample_rate)))+length-1,
-                                          -1,length-1);
-                    };
-                    const int a = std::max(0,column(e.start)), b = column(e.held() ? now : e.end);
-                    row.to(start);
-                    for (int t=0; t<length; ++t) {
-                        if (a<=t && t<=b) row.text(color,e.note<0 ? "◆" : "━");
-                        else row.text(rule,(t*6)%length<6 || t==length-1 ? "·" : " ");
-                    }
-                }
-            } else if (history.empty() && i==std::min(1,rows-1)) {
-                if (state==State::ready) row.text(muted,"  Press Space to start your first take.");
-                else if (state==State::recording) row.text(muted,"  Listening for notes…");
-                else row.text(muted,"  No notes detected in this take.");
+                f.add(std::move(msg));
             }
-            f.add(std::move(row));
+            return;
+        }
+
+        const bool details = rows>=5;
+        const int lanes=rows-2-(details ? 2 : 0);
+        Line times(w,panel), labels(w,panel), velocities(w), lengths(w);
+        times.text(muted,"  TIME");
+        labels.text(muted,score.chords ? "  MUSIC" : "  NOTES");
+        velocities.text(muted,"  VEL");
+        lengths.text(muted,"  LENGTH");
+        std::vector<Line> roll(lanes,Line(w));
+        std::array<bool,128> visible{};
+        for (int i=0;i<count;++i) {
+            const auto col=score.column(first+i);
+            for (auto j=col.begin; j<col.end; ++j)
+                if (const auto n=score.history[j].note; n>=0) visible[n]=true;
+        }
+        // On a dense page, stack each chord locally. Never drop a pitch
+        // silently: C switches to individual events, even in compact mode.
+        const int pitches=int(std::count(visible.begin(),visible.end(),true));
+        const bool dense=pitches>lanes;
+        std::array<int,128> lane{};
+        int next=(lanes-pitches)/2;
+        if (!dense) for (int n=127; n>=0; --n) if (visible[n]) {
+            lane[n]=next;
+            roll[next++].text(muted,"  "+pitch(n));
+        }
+        for (int i=0;i<count;++i) {
+            const auto col=score.column(first+i);
+            const auto& lead=score.history[col.begin];
+            const int x=left+i*stride;
+            times.to(x).text(muted,stamp(lead.start),stride-1);
+            if (lead.note<0) {
+                labels.to(x).text(amber,lead.velocity ? "Pedal ↓" : "Pedal ↑");
+                continue;
+            }
+
+            std::vector<const Strike*> members;
+            bool held=false;
+            int high=0,low=127;
+            auto end=lead.start;
+            for (auto j=col.begin;j<col.end;++j) {
+                const auto& e=score.history[j];
+                if (e.note<0) continue;
+                members.push_back(&e);
+                high=std::max(high,e.velocity);
+                low=std::min(low,e.velocity);
+                end=std::max(end,e.end);
+                held=held || e.held();
+            }
+            labels.to(x).text(held ? mint : col.chord.empty() ? ink : lilac,
+                              col.chord.empty() ? pitch(lead.note) : col.chord,stride-1);
+            velocities.to(x).text(ink,low==high ? std::to_string(low) :
+                std::to_string(low)+"–"+std::to_string(high));
+            lengths.to(x).text(held ? mint : muted,held ? "held" :
+                decimal((end-lead.start)/double(sample_rate),2)+" s",stride-1);
+
+            std::ranges::sort(members,[](auto a,auto b) { return a->note>b->note; });
+            for (int j=0;j<int(members.size());++j) {
+                const auto& e=*members[j];
+                const int y=dense ? std::max(0,(lanes-int(members.size()))/2)+j : lane[e.note];
+                if (dense && y==lanes-1 && int(members.size())>lanes) {
+                    roll[y].to(x).text(lilac,"+"+std::to_string(members.size()-j)+" more");
+                    break;
+                }
+                auto& row=roll[y];
+                row.to(x);
+                if (dense) row.text(ink,pitch(e.note)).to(x+4);
+                const Color color=e.held() ? mint : lilac;
+                const int width=stride-(dense ? 7 : 3);
+                row.text(color,"●").fill(color,"━",(e.velocity*width+126)/127);
+            }
+        }
+        f.add(std::move(times));
+        f.add(std::move(labels));
+        for (auto& row : roll) f.add(std::move(row));
+        if (details) {
+            f.add(std::move(velocities));
+            f.add(std::move(lengths));
         }
     }
 
@@ -364,6 +408,8 @@ struct Display {
         }
         Line now(w);
         now.text(muted,"  NOW  ");
+        if (const auto name=score.sounding_chord(); !name.empty())
+            now.text(lilac,name).text(rule,"  /  ");
         int extra = 0;
         for (int n=0;n<128;++n) if (velocity[n]>=0) {
             if (now.used>w-27) ++extra;
@@ -385,7 +431,7 @@ struct Display {
             if (remaining>=9)
                 f.add(Line(w).to((w-33)/2).text(muted,"Save MIDI or WAV after you stop."));
             while (int(f.lines.size())<f.height-int(stats)-int(info)-1) f.empty();
-        } else transcript(f,visible_rows(size));
+        } else transcript(f,f.height-int(f.lines.size())-int(stats)-int(info)-1);
         if (stats) {
             Line timing(w);
             timing.text(muted,"  Inference ").text(ink,(calls ? decimal(last_ms) : "--")+" ms");
@@ -411,7 +457,8 @@ struct Display {
             if (!rec) shortcut("Q","Quit");
             else if (interactive && w>=50) nav.text(muted,"    Stop to review and save");
             else if (!interactive) shortcut("Q","Stop");
-            if (review && w>=68) shortcut("↑↓","History");
+            if ((review || rec) && w>=72) shortcut("Home/End","Jump");
+            if ((review || rec) && w<64) shortcut("←→","Scroll");
         }
         f.add(std::move(nav));
         return f.finish(size);
