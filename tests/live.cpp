@@ -167,6 +167,13 @@ int main() try {
     REQUIRE(music!=page.end());
     REQUIRE(music->find("C major")<music->find("Pedal") && music->find("Pedal")<music->find("C5"));
     REQUIRE(music->find("C5")!=std::string::npos);
+    REQUIRE(std::ranges::count_if(page,[](const auto& row) {
+        return row.find("─")!=std::string::npos;
+    })==5);
+    REQUIRE(std::ranges::count_if(page,[](const auto& row) {
+        return row.find("─")<row.find("●") && row.rfind("─")>row.find("━") &&
+               row.find("━")!=std::string::npos;
+    })==4);
     for (const auto& row : page) REQUIRE(row.find("\033[2K")==std::string::npos);
     REQUIRE(screen().find("██")!=std::string::npos);
 

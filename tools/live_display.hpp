@@ -53,6 +53,7 @@ struct Line {
         return *this;
     }
     Line& to(int column) { return fill("", " ", column-used); }
+    Line& staff_to(int column) { return fill(rule, "─", column-used); }
 };
 
 struct Frame {
@@ -325,6 +326,11 @@ struct Display {
             lane[n]=next;
             roll[next++].text(muted,"  "+pitch(n));
         }
+        // Center five lines when space permits, extending the staff for
+        // additional pitches. Keep the pitch labels in the left margin.
+        const int staff_rows=pitches ? std::min(lanes,std::max(5,pitches)) : 0;
+        const int top=(lanes-staff_rows)/2;
+        for (int i=0;i<staff_rows;++i) roll[top+i].to(7);
         for (int i=0;i<count;++i) {
             const auto col=score.column(first+i);
             const auto& lead=score.history[col.begin];
@@ -359,13 +365,13 @@ struct Display {
             for (int j=0;j<int(members.size());++j) {
                 const auto& e=*members[j];
                 const int y=dense ? std::max(0,(lanes-int(members.size()))/2)+j : lane[e.note];
+                auto& row=roll[y];
+                row.staff_to(dense ? x-1 : x);
                 if (dense && y==lanes-1 && int(members.size())>lanes) {
-                    roll[y].to(x).text(lilac,"+"+std::to_string(members.size()-j)+" more");
+                    row.to(x).text(lilac,"+"+std::to_string(members.size()-j)+" more");
                     break;
                 }
-                auto& row=roll[y];
-                row.to(x);
-                if (dense) row.text(ink,pitch(e.note)).to(x+4);
+                if (dense) row.to(x).text(ink,pitch(e.note)).to(x+4);
                 const Color color=e.held() ? mint : lilac;
                 const int width=stride-(dense ? 7 : 3);
                 row.text(color,"●").fill(color,"━",(e.velocity*width+126)/127);
@@ -373,7 +379,10 @@ struct Display {
         }
         f.add(std::move(times));
         f.add(std::move(labels));
-        for (auto& row : roll) f.add(std::move(row));
+        for (int i=0;i<lanes;++i) {
+            if (i>=top && i<top+staff_rows) roll[i].staff_to(w-1);
+            f.add(std::move(roll[i]));
+        }
         if (details) {
             f.add(std::move(velocities));
             f.add(std::move(lengths));
