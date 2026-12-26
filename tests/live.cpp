@@ -95,14 +95,32 @@ int main() try {
         return text;
     };
     REQUIRE(screen().find("READY") != std::string::npos);
+    auto staff_rows = [](const terminal::Display& display) {
+        const auto page = display.render({90,24});
+        std::vector<std::size_t> rows;
+        for (std::size_t i=0; i<page.size(); ++i)
+            if (page[i].find("─")!=std::string::npos) rows.push_back(i);
+        return rows;
+    };
+    ui.state = terminal::State::review;
+    REQUIRE(staff_rows(ui).size()==5);
+    REQUIRE(screen().find("No notes detected")!=std::string::npos);
     ui.state = terminal::State::recording;
     ui.update({});
+    const auto listening = staff_rows(ui);
+    REQUIRE(listening.size()==5);
+    REQUIRE(screen().find("Listening for notes")!=std::string::npos);
+    auto pedal_only = ui;
+    pedal_only.event({{Kind::pedal_down,0,-1,0},1,0,Reason::predicted});
+    REQUIRE(staff_rows(pedal_only)==listening);
     ui.update({0,step,3*step,std::span(events).first(2),0.5f,28.0,false,false});
+    REQUIRE(staff_rows(ui)==listening);
     const auto captured = screen();
     const auto initial = ui.coalesced;
     ui.update({step,4*step,6*step,std::span(events).last(2),0.25f,30.0,false,false});
     REQUIRE(initial == 0 && ui.updates == 2 && ui.coalesced == 2);
     REQUIRE(ui.notes == 1 && !ui.pedal && ui.velocity[60] < 0);
+    REQUIRE(staff_rows(ui)==listening);
     REQUIRE(captured.find("C4") != std::string::npos);
     REQUIRE(captured.find("DOWN") != std::string::npos);
     REQUIRE(captured.find("held") != std::string::npos);
@@ -167,9 +185,7 @@ int main() try {
     REQUIRE(music!=page.end());
     REQUIRE(music->find("C major")<music->find("Pedal") && music->find("Pedal")<music->find("C5"));
     REQUIRE(music->find("C5")!=std::string::npos);
-    REQUIRE(std::ranges::count_if(page,[](const auto& row) {
-        return row.find("─")!=std::string::npos;
-    })==5);
+    REQUIRE(staff_rows(ui)==listening);
     REQUIRE(std::ranges::count_if(page,[](const auto& row) {
         return row.find("─")<row.find("●") && row.rfind("─")>row.find("━") &&
                row.find("━")!=std::string::npos;

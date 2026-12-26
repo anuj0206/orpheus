@@ -289,24 +289,18 @@ struct Display {
             caption.text(browsing ? amber : mint,range);
         }
         if (rows>=6) { f.add(std::move(caption)); --rows; }
-        if (!count) {
-            for (int i=0; i<rows; ++i) {
-                Line msg(w);
-                if (i==rows/2) {
-                    if (state==State::ready) msg.text(muted,"  Press Space to start a take.");
-                    else if (state==State::recording) msg.text(muted,"  Listening for notes…");
-                    else msg.text(muted,"  No notes detected in this take.");
-                }
-                f.add(std::move(msg));
-            }
-            return;
-        }
 
         const bool details = rows>=5;
         const int lanes=rows-2-(details ? 2 : 0);
         Line times(w,panel), labels(w,panel), velocities(w), lengths(w);
         times.text(muted,"  TIME");
         labels.text(muted,score.chords ? "  MUSIC" : "  NOTES");
+        if (!count) {
+            labels.to(9);
+            if (state==State::ready) labels.text(muted,"Press Space to start a take.");
+            else if (state==State::recording) labels.text(muted,"Listening for notes…");
+            else labels.text(muted,"No notes detected.");
+        }
         velocities.text(muted,"  VEL");
         lengths.text(muted,"  LENGTH");
         std::vector<Line> roll(lanes,Line(w));
@@ -328,7 +322,7 @@ struct Display {
         }
         // Center five lines when space permits, extending the staff for
         // additional pitches. Keep the pitch labels in the left margin.
-        const int staff_rows=pitches ? std::min(lanes,std::max(5,pitches)) : 0;
+        const int staff_rows=std::min(lanes,std::max(5,pitches));
         const int top=(lanes-staff_rows)/2;
         for (int i=0;i<staff_rows;++i) roll[top+i].to(7);
         for (int i=0;i<count;++i) {
